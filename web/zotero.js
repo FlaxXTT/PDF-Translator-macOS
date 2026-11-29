@@ -1441,16 +1441,19 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       const windowsReady = st.plugin_enabled || (!st.zotero_running && st.plugin_configured);
       const ready = Boolean(st.plugin_installed && st.up_to_date && (!windows || windowsReady));
       const awaitingEnable = windows && st.up_to_date && !ready;
+      const needsEnable = awaitingEnable && st.plugin_recognized && !st.plugin_configured;
       if (els.settingsEnable) els.settingsEnable.hidden = !awaitingEnable;
-      const pendingMessage = st.zotero_running
-        ? "已放入插件。请在 Zotero 的「工具 → 插件」查看启用状态。"
+      const pendingMessage = needsEnable
+        ? "请在 Zotero 的「工具 → 插件」启用 PDF Translator。"
+        : st.zotero_running
+          ? "已放入插件，正在等待 Zotero 确认。"
         : "插件已安装。打开 Zotero 后可确认启用状态。";
       if (els.quickSetup) {
-        els.quickSetup.textContent = ready ? "● 已接入" : "一键接入";
+        els.quickSetup.textContent = ready ? "● 已接入" : needsEnable ? "启用插件" : "一键接入";
         els.quickSetup.className = ready ? "z-connected-pill" : "primary z-sm";
         els.quickSetup.title = ready
           ? "已接入 Zotero，点击可重新配置并唤起 Zotero"
-          : "一键将本软件安装为 Zotero 轻量桥接插件并自动唤起 Zotero";
+          : needsEnable ? pendingMessage : "一键将本软件安装为 Zotero 轻量桥接插件并自动唤起 Zotero";
       }
       if (els.pluginBanner) {
         els.pluginBanner.hidden = ready;
@@ -1462,6 +1465,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
               ? "检测到 Zotero 桥接插件有新版本，点击即可一键更新并唤起 Zotero。"
               : "尚未将 PDF Translator 接入 Zotero，点击一键自动配置（无需先打开 Zotero）。";
           els.bannerInstall.disabled = configuringPlugin || !st.zotero_installed;
+          if (windows) els.bannerInstall.textContent = needsEnable ? "打开 Zotero" : "一键安装并唤起 Zotero";
         }
       }
       if (els.quickSetup) els.quickSetup.disabled = configuringPlugin || !st.zotero_installed;
@@ -1476,7 +1480,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
           els.settingsBadge.textContent = "● 已接入";
           els.settingsBadge.className = "zset-badge ok";
         } else if (st.plugin_installed) {
-          els.settingsBadge.textContent = awaitingEnable ? "○ 待确认" : "● 可更新";
+          els.settingsBadge.textContent = needsEnable ? "○ 待启用" : awaitingEnable ? "○ 待确认" : "● 可更新";
           els.settingsBadge.className = "zset-badge warn";
         } else {
           els.settingsBadge.textContent = "○ 未接入";
@@ -1498,6 +1502,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
         els.settingsInstall.disabled = configuringPlugin || !st.zotero_installed;
         els.settingsInstall.textContent = ready
           ? (windows ? "打开 Zotero" : "重新配置并唤起 Zotero")
+          : needsEnable ? "打开 Zotero 启用插件"
           : windows && st.zotero_running
             ? (st.plugin_installed ? "配置插件并重启 Zotero" : "安装插件并重启 Zotero")
             : "一键配置并唤起 Zotero";
@@ -1526,7 +1531,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     try {
       const installed = await zApi("/api/zotero/plugin-install", { method: "POST", json: selectedProfileBody() });
       toast(installed.status?.platform === "windows" && !installed.status.plugin_enabled
-        ? "已放入插件，请在 Zotero 中确认已启用"
+        ? "请在 Zotero 的「工具 → 插件」确认启用"
         : "已配置 Zotero 插件并唤起 Zotero");
       await refreshLibrary();
     } catch (e) {
