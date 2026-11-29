@@ -9,7 +9,7 @@ import tempfile
 from time import sleep
 import winreg
 
-from pywinauto import Desktop
+from pywinauto import Desktop, keyboard
 
 from smoke import api, eventually
 
@@ -66,7 +66,7 @@ def test(zotero, app):
         try:
             base = eventually(lambda: read_bridge(data).get("url"))
             eventually(lambda: api(base, "/api/zotero/plugin-status")["zotero_running"])
-            eventually(lambda: visible_control(zotero_process.pid, "Tools", "MenuItem"), seconds=35)
+            eventually(lambda: (root / "library" / "zotero.sqlite").is_file(), seconds=35)
             installed = api(base, "/api/zotero/plugin-install", {}, timeout=50)["status"]
             assert installed["plugin_installed"], "The plugin was not copied to the fixture profile"
             status = eventually(lambda: api(base, "/api/zotero/plugin-status"),
@@ -81,8 +81,13 @@ def test(zotero, app):
             (data / "bridge.json").unlink(missing_ok=True)
 
             def open_from_tools():
-                tools = eventually(lambda: visible_control(pid, "Tools", "MenuItem"), seconds=12)
-                tools.click_input()
+                tools = visible_control(pid, "Tools", "MenuItem")
+                if tools:
+                    tools.click_input()
+                else:
+                    main = eventually(lambda: next(iter(Desktop(backend="uia").windows(process=pid, title_re=".*Zotero.*")), None), seconds=12)
+                    main.set_focus()
+                    keyboard.send_keys("%t")
                 command = eventually(lambda: visible_control(pid, "打开 PDF Translator", "MenuItem"), seconds=12)
                 command.click_input()
 

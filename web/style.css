@@ -3174,8 +3174,27 @@ body[data-theme="dark"].has-pointer::before {
   font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
 }
 
-[data-platform="windows"] .z-tr-stream:not(.serif) .z-para { font-family: inherit; }
-[data-platform="windows"] .z-tr-stream.serif .z-para { font-family: SimSun, Georgia, serif; }
+@font-face {
+  font-family: "Reader CJK Sans";
+  src: local("Microsoft YaHei UI"), url("/reader-fonts/sans.ttf") format("truetype");
+  font-display: swap;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Reader CJK Serif";
+  src: local("SimSun"), url("/reader-fonts/serif.ttf") format("truetype");
+  font-display: swap;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+
+[data-platform="windows"] .z-tr-stream:not(.serif) .z-para {
+  font-family: "Segoe UI", "Reader CJK Sans", sans-serif;
+}
+
+[data-platform="windows"] .z-tr-stream.serif .z-para {
+  font-family: Georgia, "Reader CJK Serif", serif;
+}
 
 .zset-profile-row {
   display: flex;

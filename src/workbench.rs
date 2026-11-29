@@ -349,7 +349,13 @@ impl IntoResponse for ApiError {
 }
 
 pub(crate) fn router(state: Arc<Workbench>, web: PathBuf, host: String) -> Router {
-    Router::new()
+    #[cfg(windows)]
+    let shared = Router::new()
+        .route_service("/reader-fonts/sans.ttf", ServeFile::new(state.assets.join("fonts/SourceHanSansCN-Regular.ttf")))
+        .route_service("/reader-fonts/serif.ttf", ServeFile::new(state.assets.join("fonts/SourceHanSerifCN-Regular.ttf")));
+    #[cfg(not(windows))]
+    let shared = Router::new();
+    shared
         .route("/api/state", get(state_response))
         .route("/api/documents/upload", post(upload_pdf))
         .route("/api/documents/link", post(link_pdf))

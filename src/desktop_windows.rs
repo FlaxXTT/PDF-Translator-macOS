@@ -37,7 +37,7 @@ use windows_sys::Win32::{
     UI::{HiDpi::AdjustWindowRectExForDpi, WindowsAndMessaging::WS_OVERLAPPEDWINDOW},
 };
 use wry::{
-    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    NewWindowResponse, ScrollBarStyle, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
 };
 
@@ -265,6 +265,7 @@ pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
         .with_devtools(false)
         .with_hotkeys_zoom(false)
         .with_browser_accelerator_keys(false)
+        .with_scroll_bar_style(ScrollBarStyle::FluentOverlay)
         .with_navigation_handler(move |url| {
             if url.starts_with(&navigation_origin) || url == "about:blank" {
                 return true;

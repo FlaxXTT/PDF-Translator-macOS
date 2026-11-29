@@ -268,7 +268,7 @@ def native_export_report(app, env, pdf, output, regression):
         more.click_input()
         glossary = eventually(lambda: visible_control(pid, "术语表", "Button"), seconds=10)
         glossary.click_input()
-        link = eventually(lambda: visible_control(pid, "导出术语表", "Hyperlink"), seconds=10)
+        link = eventually(lambda: visible_control(pid, "导出 JSON", "Hyperlink"), seconds=10)
         link.click_input()
         try:
             hwnd = eventually(lambda: native_dialog(pid), seconds=4)
