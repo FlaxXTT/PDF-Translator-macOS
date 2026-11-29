@@ -1,0 +1,50 @@
+name: Desktop parity review
+on:
+  push:
+    branches: [codex/windows-parity]
+permissions:
+  contents: read
+jobs:
+  windows-baseline:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the published Windows build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'preview.exe'
+          Invoke-WebRequest 'https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-windows.28/PDF-Translator-2.10.2-build28-windows-x64-setup.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'c80063eeba0f4a616eaeb30200012c2f6176a12325fed12203a4b0fb58e33d0e') { throw 'Incorrect Windows fixture build' }
+          $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup exited with $($result.ExitCode)" }
+      - name: Exercise WebView2 and native dialogs
+        run: |
+          python -m pip install playwright==1.55.0
+          python packaging/windows/ui_tests.py "$env:LOCALAPPDATA/Programs/PDF Translator/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build28-ui-fixture
+          path: ${{ runner.temp }}/ui-review/
+  macos-baseline:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the published macOS build in WebKit
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/build28.zip"
+          curl -fsSL 'https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-macos.28/PDF-Translator-2.10.2-build28-macos-arm64.zip' -o "$bundle"
+          printf 'fac5f9c2869db202e4b5d38749997eab68f381b7026a2e9c6fb88d23b8d93229  %s\n' "$bundle" | shasum -a 256 -c -
+          ditto -x -k "$bundle" "$RUNNER_TEMP/mac-build"
+          python3 -m venv "$RUNNER_TEMP/browser-tools"
+          "$RUNNER_TEMP/browser-tools/bin/python" -m pip install playwright==1.55.0
+          "$RUNNER_TEMP/browser-tools/bin/python" -m playwright install webkit
+          "$RUNNER_TEMP/browser-tools/bin/python" packaging/windows/ui_tests.py "$RUNNER_TEMP/mac-build/PDF Translator.app/Contents/MacOS/PDFMathTranslate" "$RUNNER_TEMP/ui-review"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-build28-ui-fixture
+          path: ${{ runner.temp }}/ui-review/
