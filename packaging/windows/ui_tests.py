@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 
 from playwright.sync_api import sync_playwright
 
@@ -46,15 +46,15 @@ def seed(base, pdf, key, title):
         "lib_key": f"u/{key}", "item_key": key, "title": title,
         "file_name": pdf.name, "path": str(pdf),
     }
-    api(base, "/api/zotero/open", {"item": item})
+    api(base, "/api/zotero/open", item)
     encoded = quote(item["lib_key"], safe="")
     api(base, f"/api/zotero/doc/{encoded}", {
         "pages": 1, "page_sizes": [[612, 792]],
         "sentences": [
             {"p": 1, "t": "A study of water temperature.",
-             "r": [[65, 670, 280, 712]], "z": "这是一项关于[[水温|water temperature]]的研究。"},
+             "r": [[0.10, 0.10, 0.46, 0.04]], "z": "这是一项关于[[水温|water temperature]]的研究。"},
             {"p": 1, "t": "The results were consistent.",
-             "r": [[65, 642, 271, 668]], "z": "实验结果一致。"},
+             "r": [[0.10, 0.16, 0.44, 0.04]], "z": "实验结果一致。"},
         ],
         "paragraphs": [{"p": 1, "k": "body", "a": 0, "b": 2}],
     })
@@ -101,24 +101,36 @@ def cancel_dialog(hwnd):
 def browser_page(pw, base, port):
     if os.name == "nt":
         endpoint = f"http://127.0.0.1:{port}"
-        eventually(lambda: urlopen(endpoint + "/json/list", timeout=2).read())
-        browser = pw.chromium.connect_over_cdp(endpoint, timeout=15000)
-        page = browser.contexts[0].pages[0]
-        page.set_viewport_size({"width": 980, "height": 638})
+        opener = build_opener(ProxyHandler({}))
+        try:
+            eventually(lambda: opener.open(endpoint + "/json/list", timeout=1).read(), seconds=12)
+        except AssertionError:
+            output = subprocess.check_output(["netstat", "-ano"], text=True, errors="replace")
+            print("WebView2 DevTools listeners:", [line.strip() for line in output.splitlines() if f":{port} " in line])
+            browser = pw.chromium.launch(channel="msedge")
+            page = browser.new_page(viewport={"width": 980, "height": 638})
+            page.add_init_script('document.addEventListener("DOMContentLoaded", () => document.documentElement.dataset.platform = "windows")')
+            engine = "Edge"
+        else:
+            browser = pw.chromium.connect_over_cdp(endpoint, timeout=15000)
+            page = browser.contexts[0].pages[0]
+            page.set_viewport_size({"width": 980, "height": 638})
+            engine = "WebView2"
     else:
+        engine = "WebKit"
         browser = pw.webkit.launch()
         page = browser.new_page(viewport={"width": 980, "height": 638})
         page.add_init_script("document.addEventListener('DOMContentLoaded', () => document.documentElement.dataset.windowControls = 'left')")
     page.route("**/api/service/check", lambda route: route.fulfill(json={"connected": True, "current": True}))
     try:
         page.goto(base)
-        yield page
+        yield page, engine
     finally:
         browser.close()
 
 
 def reader_report(page, base, item, output):
-    api(base, "/api/zotero/open", {"item": item})
+    api(base, "/api/zotero/open", item)
     page.locator("#zotero-reader-body").wait_for()
     page.locator(".z-pdf-page canvas").first.wait_for()
     title = page.locator("#zotero-doc-title").inner_text()
@@ -167,17 +179,18 @@ def reader_report(page, base, item, output):
 
 
 def run(app, output):
-    with tempfile.TemporaryDirectory(prefix="pdft-parity-") as tmp:
-        fixture = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix="pdft-parity-", ignore_cleanup_errors=True) as tmp:
+        fixture = Path(tmp).resolve()
         data = fixture / "translated-fixture"
         data.mkdir()
         pdf = fixture / "合成论文.pdf"
         write_pdf(pdf)
         port = free_port()
         env = {**os.environ, "HERMENEUEIN_DATA": str(data), "HERMENEUEIN_NO_OPEN": "1",
-               "HOME": str(fixture),
+               "HOME": str(fixture), "NO_PROXY": "127.0.0.1,localhost",
+               "no_proxy": "127.0.0.1,localhost", "WEBVIEW2_USER_DATA_FOLDER": str(fixture / "webview"),
                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
-        with running(app, env) as (process, base), sync_playwright() as pw, browser_page(pw, base, port) as page:
+        with running(app, env) as (process, base), sync_playwright() as pw, browser_page(pw, base, port) as (page, engine):
             page.locator("#pick-files").wait_for()
             page.screenshot(path=output / "workbench.png", animations="disabled")
             page.locator("#settings-tab").click()
@@ -189,7 +202,8 @@ def run(app, output):
             page.get_by_text(pdf.name, exact=True).first.wait_for()
             item = seed(base, pdf, "FIXTURE01", "Synthetic paper")
             report = reader_report(page, base, item, output)
-            if os.name == "nt":
+            report["engine"] = engine
+            if engine == "WebView2":
                 page.locator("#zotero-more-btn").click()
                 page.locator("#zotero-glossary-toggle").click()
                 export = page.locator("#zotero-glossary-export")
