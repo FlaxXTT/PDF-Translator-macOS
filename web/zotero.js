@@ -219,10 +219,6 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       state.zoteroDir = data.zotero_data_dir || "";
       renderFolderSidebar();
       renderLibrary();
-      if (data.pending?.lib_key) {
-        onSwitchToZoteroTab();
-        openPaper(data.pending.lib_key);
-      }
     } catch (e) {
       els.libMeta.textContent = `加载失败：${e.message}`;
     }
@@ -1347,10 +1343,16 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   function startJobPoll() {
     stopJobPoll();
+    const request = paperRequest;
+    const key = state.activeKey;
+    if (!key) return;
+    let reading = false;
     state.pollJobTimer = setInterval(async () => {
-      if (!state.activeKey) return stopJobPoll();
+      if (request !== paperRequest || reading) return;
+      reading = true;
       try {
-        const res = await zApi(`/api/zotero/doc/${encodeURIComponent(state.activeKey)}`);
+        const res = await zApi(`/api/zotero/doc/${encodeURIComponent(key)}`);
+        if (request !== paperRequest) return;
         state.job = res.job;
         if (res.doc) {
           const prev = state.doc;
@@ -1377,7 +1379,9 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
           else if (!state.job?.cancelled) toast("翻译已完成并自动保存");
         }
       } catch {
-        stopJobPoll();
+        if (request === paperRequest) stopJobPoll();
+      } finally {
+        reading = false;
       }
     }, 600);
   }
@@ -1404,6 +1408,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   });
   let selectedProfile = null;
   let configuringPlugin = false;
+  let pluginStatusRequest = 0;
   const selectedProfileBody = () => selectedProfile ? { profile: selectedProfile } : undefined;
   if (onWindows) {
     byId("settings-zotero-shortcut").textContent = "在 Zotero 中右键论文或按 Ctrl+Alt+T 打开中英对照";
@@ -1412,18 +1417,26 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   }
 
   async function refreshPluginStatus() {
+    const request = ++pluginStatusRequest;
     try {
       const query = selectedProfile ? "?" + new URLSearchParams({ profile: selectedProfile }) : "";
       const st = await zApi("/api/zotero/plugin-status" + query);
+      if (request !== pluginStatusRequest) return;
       const windows = st.platform === "windows";
       if (windows) {
         const profiles = st.profiles || [];
         els.settingsProfileRow.hidden = profiles.length < 2;
-        els.settingsProfile.replaceChildren(...profiles.map(({ name, path }) => new Option(name, path)));
-        els.settingsProfile.value = st.selected_profile || "";
+        const current = [...els.settingsProfile.options];
+        if (profiles.length !== current.length || profiles.some(({ name, path }, i) =>
+          current[i].value !== path || current[i].text !== name)) {
+          els.settingsProfile.replaceChildren(...profiles.map(({ name, path }) => new Option(name, path)));
+        }
+        els.settingsProfile.disabled = configuringPlugin;
+        if (els.settingsProfile.value !== (st.selected_profile || "")) els.settingsProfile.value = st.selected_profile || "";
       }
-      const ready = Boolean(st.plugin_installed && st.up_to_date && (!windows || st.plugin_enabled));
-      const awaitingEnable = windows && st.up_to_date && !st.plugin_enabled;
+      const windowsReady = st.plugin_enabled || (!st.zotero_running && st.plugin_configured);
+      const ready = Boolean(st.plugin_installed && st.up_to_date && (!windows || windowsReady));
+      const awaitingEnable = windows && st.up_to_date && !ready;
       if (els.settingsEnable) els.settingsEnable.hidden = !awaitingEnable;
       const pendingMessage = st.zotero_running
         ? "已放入插件。请在 Zotero 的「工具 → 插件」查看启用状态。"
@@ -1479,9 +1492,14 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       }
       if (els.settingsInstall) {
         els.settingsInstall.disabled = configuringPlugin || !st.zotero_installed;
-        els.settingsInstall.textContent = ready ? "重新配置并唤起 Zotero" : "一键配置并唤起 Zotero";
+        els.settingsInstall.textContent = ready
+          ? (windows ? "打开 Zotero" : "重新配置并唤起 Zotero")
+          : windows && st.zotero_running
+            ? (st.plugin_installed ? "配置插件并重启 Zotero" : "安装插件并重启 Zotero")
+            : "一键配置并唤起 Zotero";
       }
       if (els.settingsUninstall) {
+        els.settingsUninstall.disabled = configuringPlugin;
         els.settingsUninstall.hidden = !st.plugin_installed;
       }
     } catch {}
@@ -1496,7 +1514,8 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   async function runOneClickInstall() {
     if (configuringPlugin) return;
     configuringPlugin = true;
-    const btns = [els.quickSetup, els.bannerInstall, els.settingsInstall].filter(Boolean);
+    ++pluginStatusRequest;
+    const btns = [els.quickSetup, els.bannerInstall, els.settingsInstall, els.settingsUninstall, els.settingsProfile].filter(Boolean);
     for (const b of btns) b.disabled = true;
     if (els.settingsStatus) els.settingsStatus.textContent = "正在配置 Zotero 插件并唤起 Zotero…";
     toast("正在一键配置并唤起 Zotero…");
@@ -1804,17 +1823,19 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   els.btnTranslate.addEventListener("click", async () => {
     if (!state.activeKey) return;
+    const request = paperRequest;
     const encoded = encodeURIComponent(state.activeKey);
     try {
       if (state.job?.running) {
         await zApi(`/api/zotero/cancel/${encoded}`, { method: "POST" });
-        toast("正在暂停翻译…");
+        if (request === paperRequest) toast("正在暂停翻译…");
         return;
       }
       const res = await zApi(`/api/zotero/translate/${encoded}`, {
         method: "POST",
         json: { priority_page: currentPageNumber() },
       });
+      if (request !== paperRequest) return;
       state.job = res.job;
       updateTranslateUI();
       if (state.job?.running) startJobPoll();
@@ -1851,11 +1872,13 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   els.focusRetranslate?.addEventListener("click", async () => {
     if (!state.activeKey || state.activeSid === null) return;
     const sid = state.activeSid;
+    const request = paperRequest;
     try {
       const res = await zApi(`/api/zotero/translate/${encodeURIComponent(state.activeKey)}`, {
         method: "POST",
         json: { only_indices: [sid] },
       });
+      if (request !== paperRequest) return;
       state.job = res.job;
       updateTranslateUI();
       if (state.job?.running) startJobPoll();
@@ -2048,11 +2071,13 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     if (!state.activeKey) return;
     const existing = state.annotations.find((a) => a.sid === sid);
     const nextStarred = starred !== undefined ? starred : Boolean(existing?.starred);
+    const request = paperRequest;
     try {
       const res = await zApi(`/api/zotero/annotations/${encodeURIComponent(state.activeKey)}`, {
         method: "POST",
         json: { id: existing?.id || null, sid, color, note, starred: nextStarred },
       });
+      if (request !== paperRequest) return false;
       state.annotations = res.annotations || [];
       renderAnnotations();
       return true;
@@ -2064,10 +2089,12 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   async function removeAnnotation(annId) {
     if (!state.activeKey || !annId) return;
+    const request = paperRequest;
     try {
       const res = await zApi(`/api/zotero/annotations/${encodeURIComponent(state.activeKey)}/${encodeURIComponent(annId)}`, {
         method: "DELETE",
       });
+      if (request !== paperRequest) return false;
       state.annotations = res.annotations || [];
       renderAnnotations();
       toast("已同步删除原文与译文标注");
@@ -2368,15 +2395,20 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     }
   }, true);
 
-  // Poll for incoming Zotero bridge handoffs (500ms for instant jump)
+  // Each poll consumes at most one bridge handoff.
+  let checkingBridge = false;
   setInterval(async () => {
+    if (checkingBridge) return;
+    checkingBridge = true;
     try {
       const data = await zApi("/api/zotero/pending");
       if (data?.pending?.lib_key) {
         onSwitchToZoteroTab();
         openPaper(data.pending.lib_key);
       }
-    } catch {}
+    } catch {} finally {
+      checkingBridge = false;
+    }
   }, 500);
 
   return { refreshLibrary, openPaper };

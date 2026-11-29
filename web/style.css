@@ -948,6 +948,8 @@ progress:indeterminate::-webkit-progress-bar { background: transparent; }
 
 [data-window-controls] .topbar {
   --window-controls-reserve: calc(84px - var(--topbar-inset));
+}
+:is([data-window-controls], [data-platform="windows"]) .topbar {
   min-height: 44px;
   padding-block: 4px;
 }

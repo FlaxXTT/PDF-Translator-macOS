@@ -948,8 +948,6 @@ pub(crate) async fn library_list(
     let custom_dir = app.zotero_storage_dir();
     let storage_dir = app.zotero.storage_dir(custom_dir.as_deref());
     let index = app.zotero.load_index(&storage_dir);
-    let pending = app.zotero.take_pending();
-
     let data_dir = app.zotero.data_dir.clone();
     let scan = tokio::task::spawn_blocking(move || scan_zotero_library(&data_dir))
         .await
@@ -1035,7 +1033,6 @@ pub(crate) async fn library_list(
         "zotero_data_dir": zotero_data_dir,
         "collections": zotero_collections,
         "items": merged,
-        "pending": pending,
     })))
 }
 

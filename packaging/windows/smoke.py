@@ -86,12 +86,12 @@ def write_pdf(pdf):
     pdf.write_bytes(data)
 
 
-def api(base, path, data=None, raw=False, extra=()):
+def api(base, path, data=None, raw=False, extra=(), timeout=10):
     headers = {"x-hermeneuein": "1", **dict(extra)}
     if data is not None and not isinstance(data, bytes):
         data = json.dumps(data).encode()
         headers["Content-Type"] = "application/json"
-    with urlopen(Request(base + path, data=data, headers=headers), timeout=10) as reply:
+    with urlopen(Request(base + path, data=data, headers=headers), timeout=timeout) as reply:
         body = reply.read()
         return body if raw else json.loads(body) if body else None
 

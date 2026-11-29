@@ -277,6 +277,24 @@ fn installed(profile: &Path) -> (bool, bool) {
     (xpi.is_some(), xpi.as_deref() == Some(BUNDLED_XPI))
 }
 
+fn addon_configured(profile: &Path, version: &str) -> bool {
+    let Ok(raw) = fs::read(profile.join("extensions.json")) else {
+        return false;
+    };
+    let Ok(database) = serde_json::from_slice::<Value>(&raw) else {
+        return false;
+    };
+    database["addons"].as_array().is_some_and(|addons| {
+        addons.iter().any(|addon| {
+            addon["id"].as_str() == Some(PLUGIN_ID)
+                && addon["version"].as_str() == Some(version)
+                && addon["active"].as_bool() == Some(true)
+                && addon["userDisabled"].as_bool() != Some(true)
+                && addon["appDisabled"].as_bool() != Some(true)
+        })
+    })
+}
+
 pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
     let app = zotero_app();
     let profiles = profiles_root()
@@ -286,12 +304,16 @@ pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
     let marker = marker(data, &processes);
     let profile = choose_profile(&profiles, marker.as_ref(), selected);
     let (present, current) = profile.map(|p| installed(&p.path)).unwrap_or_default();
+    let version = extension_version();
     let enabled = profile.is_some_and(|p| {
         marker.as_ref().is_some_and(|marker| {
-            extension_version().as_ref() == Some(&marker.version)
-                && same_path(&p.path, &marker.profile)
+            version.as_ref() == Some(&marker.version) && same_path(&p.path, &marker.profile)
         })
     });
+    let configured = current
+        && profile
+            .zip(version.as_deref())
+            .is_some_and(|(p, version)| addon_configured(&p.path, version));
     let bridge_url = fs::read(data.join("bridge.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -307,6 +329,7 @@ pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
         "plugin_installed": present,
         "up_to_date": current,
         "plugin_enabled": enabled,
+        "plugin_configured": configured,
         "plugin_id": PLUGIN_ID,
         "bridge_url": bridge_url,
     })

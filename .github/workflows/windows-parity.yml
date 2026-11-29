@@ -69,6 +69,20 @@ jobs:
           Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
           python -m pip install playwright==1.55.0
           python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review"
+      - name: Verify the plugin in Zotero 10
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/PDF Translator'
+          New-Item -ItemType Directory -Path "$app/Resources" | Out-Null
+          Copy-Item -Recurse web "$app/Resources"
+          Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
+          $zip = Join-Path $env:RUNNER_TEMP 'zotero-fixture.zip'
+          Invoke-WebRequest 'https://download.zotero.org/client/release/10.0.8/Zotero-10.0.8_win-x64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'd0fe0d8df98870a7388106e81fea4e8da945ccf7af1e89d8f2182902cda282d1') { throw 'Incorrect Zotero fixture build' }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/zotero-fixture"
+          python -m pip install pywinauto==0.6.9
+          python packaging/windows/zotero_ui_test.py "$env:RUNNER_TEMP/zotero-fixture/Zotero_win-x64/zotero.exe" "$app/PDF Translator.exe"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

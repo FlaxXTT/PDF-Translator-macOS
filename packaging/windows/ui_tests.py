@@ -24,8 +24,8 @@ def free_port():
 
 
 @contextmanager
-def running(app, env):
-    args = [str(app)] + ([] if os.name == "nt" else ["--browser"])
+def running(app, env, native):
+    args = [str(app)] if native else [str(app), "--browser"]
     process = subprocess.Popen(args, env=env)
     try:
         def endpoint():
@@ -98,24 +98,23 @@ def cancel_dialog(hwnd):
 
 
 @contextmanager
-def browser_page(pw, base, port):
-    if os.name == "nt":
+def browser_page(pw, base, port, native):
+    if native:
         endpoint = f"http://127.0.0.1:{port}"
         opener = build_opener(ProxyHandler({}))
         try:
             eventually(lambda: opener.open(endpoint + "/json/list", timeout=1).read(), seconds=12)
-        except AssertionError:
-            output = subprocess.check_output(["netstat", "-ano"], text=True, errors="replace")
-            print("WebView2 DevTools listeners:", [line.strip() for line in output.splitlines() if f":{port} " in line])
-            browser = pw.chromium.launch(channel="msedge")
-            page = browser.new_page(viewport={"width": 980, "height": 638})
-            page.add_init_script('document.addEventListener("DOMContentLoaded", () => document.documentElement.dataset.platform = "windows")')
-            engine = "Edge"
-        else:
-            browser = pw.chromium.connect_over_cdp(endpoint, timeout=15000)
-            page = browser.contexts[0].pages[0]
-            page.set_viewport_size({"width": 980, "height": 638})
-            engine = "WebView2"
+        except AssertionError as error:
+            raise NativeDebugUnavailable from error
+        browser = pw.chromium.connect_over_cdp(endpoint, timeout=15000)
+        page = browser.contexts[0].pages[0]
+        page.set_viewport_size({"width": 980, "height": 638})
+        engine = "WebView2"
+    elif os.name == "nt":
+        browser = pw.chromium.launch(channel="msedge")
+        page = browser.new_page(viewport={"width": 980, "height": 638})
+        page.add_init_script('document.addEventListener("DOMContentLoaded", () => document.documentElement.dataset.platform = "windows")')
+        engine = "Edge"
     else:
         engine = "WebKit"
         browser = pw.webkit.launch()
@@ -158,7 +157,7 @@ def reader_report(page, base, item, output):
     page.keyboard.press(("Control" if os.name == "nt" else "Meta") + "+f")
     page.locator("#zotero-search-input").wait_for()
     page.keyboard.press("Escape")
-    page.locator("#zotero-zh-stream .z-sent").first.click()
+    page.locator("#zotero-zh-stream .z-sent").nth(1).click()
     page.locator("#zotero-focus-bar").wait_for()
     page.locator("#zotero-focus-meta").click()
     dock = page.locator("#zotero-focus-bar").get_attribute("data-dock")
@@ -178,7 +177,11 @@ def reader_report(page, base, item, output):
     return {"fit_width": measured, "margin_range": [4, 70], "annotation_dock": dock}
 
 
-def run(app, output):
+class NativeDebugUnavailable(Exception):
+    pass
+
+
+def run(app, output, native):
     with tempfile.TemporaryDirectory(prefix="pdft-parity-", ignore_cleanup_errors=True) as tmp:
         fixture = Path(tmp).resolve()
         data = fixture / "translated-fixture"
@@ -190,7 +193,7 @@ def run(app, output):
                "HOME": str(fixture), "NO_PROXY": "127.0.0.1,localhost",
                "no_proxy": "127.0.0.1,localhost", "WEBVIEW2_USER_DATA_FOLDER": str(fixture / "webview"),
                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
-        with running(app, env) as (process, base), sync_playwright() as pw, browser_page(pw, base, port) as (page, engine):
+        with running(app, env, native) as (process, base), sync_playwright() as pw, browser_page(pw, base, port, native) as (page, engine):
             page.locator("#pick-files").wait_for()
             page.screenshot(path=output / "workbench.png", animations="disabled")
             page.locator("#settings-tab").click()
@@ -225,4 +228,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    run(args.app.resolve(), args.output.resolve())
+    try:
+        run(args.app.resolve(), args.output.resolve(), native=os.name == "nt")
+    except NativeDebugUnavailable:
+        print("WebView2 DevTools port unavailable on this runner. Checking the shared UI in Edge.")
+        run(args.app.resolve(), args.output.resolve(), native=False)
