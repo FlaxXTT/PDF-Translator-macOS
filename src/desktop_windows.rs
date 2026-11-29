@@ -1,6 +1,11 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::error::Error;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,14 +13,26 @@ use serde::Deserialize;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     platform::{
         run_return::EventLoopExtRunReturn,
-        windows::{IconExtWindows, WindowBuilderExtWindows},
+        windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     },
     window::{Icon, WindowBuilder},
 };
-use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use webview2_com::{
+    DownloadStartingEventHandler,
+    Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_4, ICoreWebView2Deferral, ICoreWebView2DownloadStartingEventArgs,
+    },
+    take_pwstr,
+};
+use windows_core::{HSTRING, Interface, PWSTR};
+use windows_sys::Win32::Foundation::HWND;
+use wry::{
+    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
 
 use crate::{
     APP_NAME,
@@ -77,6 +94,92 @@ fn external_url(url: &str) {
     }
 }
 
+enum DesktopEvent {
+    SaveDownload,
+}
+
+struct SaveDownload {
+    args: ICoreWebView2DownloadStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    name: OsString,
+}
+
+impl SaveDownload {
+    fn complete(self, owner: HWND) {
+        let result = windows_shell::save_path(owner, &self.name);
+        unsafe {
+            match result {
+                Ok(Some(path))
+                    if self
+                        .args
+                        .SetResultFilePath(&HSTRING::from(path.as_os_str()))
+                        .is_ok() => {}
+                Ok(Some(_)) => {
+                    let _ = self.args.SetCancel(true);
+                    windows_shell::show_error("无法设置下载保存位置。");
+                }
+                Ok(None) => {
+                    let _ = self.args.SetCancel(true);
+                }
+                Err(error) => {
+                    let _ = self.args.SetCancel(true);
+                    windows_shell::show_error(&error.to_string());
+                }
+            }
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+fn prompt_for_downloads(
+    webview: &WebView,
+    origin: String,
+    proxy: EventLoopProxy<DesktopEvent>,
+) -> windows_core::Result<Rc<RefCell<VecDeque<SaveDownload>>>> {
+    let pending = Rc::new(RefCell::new(VecDeque::new()));
+    let queue = pending.clone();
+    unsafe {
+        webview
+            .webview()
+            .cast::<ICoreWebView2_4>()?
+            .add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut uri = PWSTR::null();
+                    args.DownloadOperation()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !uri.starts_with(&origin) {
+                        args.SetCancel(true)?;
+                        return Ok(());
+                    }
+                    let mut suggested = PWSTR::null();
+                    args.ResultFilePath(&mut suggested)?;
+                    let name = PathBuf::from(take_pwstr(suggested))
+                        .file_name()
+                        .unwrap_or_else(|| OsStr::new("download"))
+                        .to_os_string();
+                    args.SetHandled(true)?;
+                    let deferral = args.GetDeferral()?;
+                    // Modal UI must run after returning from WebView2's COM callback.
+                    if proxy.send_event(DesktopEvent::SaveDownload).is_ok() {
+                        queue.borrow_mut().push_back(SaveDownload {
+                            args,
+                            deferral,
+                            name,
+                        });
+                    } else {
+                        let cancel = args.SetCancel(true);
+                        deferral.Complete()?;
+                        cancel?;
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+    }
+    Ok(pending)
+}
+
 pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
     let Some(_lock) = wait_for_instance(paths)? else {
         return Ok(());
@@ -84,19 +187,19 @@ pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
     let mut backend = Backend::start(paths, false)?;
     let origin = format!("{}/", backend.url());
     let navigation_origin = origin.clone();
-    let mut event_loop = EventLoop::new();
+    let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
     let icon = Icon::from_resource(1, None).ok();
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
         .with_window_icon(icon.clone())
         .with_taskbar_icon(icon)
-        .with_inner_size(LogicalSize::new(1200., 800.))
-        .with_min_inner_size(LogicalSize::new(900., 600.))
+        .with_inner_size(LogicalSize::new(980., 638.))
+        .with_min_inner_size(LogicalSize::new(760., 510.))
         .with_drag_and_drop(false) // Edge handles HTML file drops.
         .with_visible(false)
         .build(&event_loop)?;
     let mut context = WebContext::new(Some(paths.data.join("WebView2")));
-    let _webview = WebViewBuilder::new_with_web_context(&mut context)
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(&origin)
         .with_initialization_script(
             r#"addEventListener("DOMContentLoaded", () => {
@@ -120,11 +223,19 @@ pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
         .build(&window)
         .map_err(|error| format!("Could not initialize Microsoft Edge WebView2 ({error})."))?;
 
+    let downloads = prompt_for_downloads(&webview, origin, event_loop.create_proxy())?;
     window.set_visible(true);
+    let _ = webview.focus();
     let mut exit_error = None;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
+            Event::UserEvent(DesktopEvent::SaveDownload) => {
+                let download = downloads.borrow_mut().pop_front();
+                if let Some(download) = download {
+                    download.complete(window.hwnd() as HWND);
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..

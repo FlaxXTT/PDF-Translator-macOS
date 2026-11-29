@@ -1429,7 +1429,7 @@ progress:indeterminate::-webkit-progress-bar { background: transparent; }
   transition: background-color 140ms ease, opacity 140ms ease, height 140ms ease;
 }
 
-.z-splitter:hover, .z-splitter.dragging {
+.z-splitter:hover, .z-splitter:focus-visible, .z-splitter.dragging {
   background: var(--hover);
   border-color: var(--control-line);
 }
@@ -2525,15 +2525,6 @@ progress:indeterminate::-webkit-progress-bar { background: transparent; }
   animation: z-ink-fade 480ms ease-out;
 }
 
-/* Clickable zoom reset label */
-#zotero-zoom-label {
-  cursor: pointer;
-}
-#zotero-zoom-label:hover {
-  color: var(--ink);
-}
-
-
 /* ─────────────────────────── Zotero Folder Sidebar & High-DPI Page-1 Thumbnails ─────────────────────────── */
 
 .z-lib-view {
@@ -2889,7 +2880,9 @@ progress:indeterminate::-webkit-progress-bar { background: transparent; }
   background: var(--tools);
 }
 
-.z-pdf-zoom-dock span {
+.z-pdf-zoom-dock #zotero-zoom-label {
+  width: auto;
+  border-radius: 5px;
   font-size: 12.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -3178,6 +3171,9 @@ body[data-theme="dark"].has-pointer::before {
 :root[data-platform="windows"] {
   font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
 }
+
+[data-platform="windows"] .z-tr-stream:not(.serif) .z-para { font-family: inherit; }
+[data-platform="windows"] .z-tr-stream.serif .z-para { font-family: SimSun, Georgia, serif; }
 
 .zset-profile-row {
   display: flex;

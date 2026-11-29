@@ -48,3 +48,29 @@ jobs:
         with:
           name: macos-build28-ui-fixture
           path: ${{ runner.temp }}/ui-review/
+  windows-candidate:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and test native Windows changes
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          ./packaging/windows/cargo.ps1 test
+          ./packaging/windows/cargo.ps1 build
+      - name: Exercise candidate reader
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:RUNNER_TEMP 'candidate'
+          New-Item -ItemType Directory -Path "$app/Resources" | Out-Null
+          Copy-Item -Recurse web "$app/Resources"
+          Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
+          python -m pip install playwright==1.55.0
+          python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-candidate-ui-fixture
+          path: ${{ runner.temp }}/ui-review/

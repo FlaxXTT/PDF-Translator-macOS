@@ -14,6 +14,10 @@ use windows_sys::Win32::{
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
     },
     UI::{
+        Controls::Dialogs::{
+            CommDlgExtendedError, GetSaveFileNameW, OFN_ENABLESIZING, OFN_EXPLORER,
+            OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        },
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             EnumWindows, FlashWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -35,6 +39,44 @@ pub(crate) fn show_error(text: &str) {
             wide(crate::APP_NAME.as_ref()).as_ptr(),
             MB_ICONERROR,
         );
+    }
+}
+
+/// Prompt for a destination with the suggested file name, preserving Unicode and
+/// allowing the system to confirm replacements and remember the last directory.
+pub(crate) fn save_path(owner: HWND, name: &OsStr) -> io::Result<Option<PathBuf>> {
+    let mut buffer = wide(name);
+    buffer.resize(32_768, 0);
+    let extension = Path::new(name).extension().map(wide);
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFile: buffer.as_mut_ptr(),
+        nMaxFile: buffer.len() as u32,
+        lpstrDefExt: extension
+            .as_ref()
+            .map_or(std::ptr::null(), |ext| ext.as_ptr()),
+        Flags: OFN_EXPLORER
+            | OFN_ENABLESIZING
+            | OFN_OVERWRITEPROMPT
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut dialog) } != 0 {
+        let end = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(buffer.len());
+        return Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))));
+    }
+    let error = unsafe { CommDlgExtendedError() };
+    if error == 0 {
+        Ok(None)
+    } else {
+        Err(io::Error::other(format!(
+            "无法打开文件保存窗口（{error:#x}）。"
+        )))
     }
 }
 

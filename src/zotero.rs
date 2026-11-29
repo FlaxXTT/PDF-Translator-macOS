@@ -824,14 +824,43 @@ enum AnnotationDock {
 pub(crate) struct ReaderLayout {
     translation_margin: u8,
     annotation_dock: Option<AnnotationDock>,
+    font_size: f64,
+    serif: bool,
+    show_terms: bool,
+    reading_positions: Vec<ReadingPosition>,
 }
 
 const TRANSLATION_MARGIN_RANGE: std::ops::RangeInclusive<u8> = 4..=70;
 const DEFAULT_TRANSLATION_MARGIN: u8 = 33;
+const FONT_SIZE_RANGE: std::ops::RangeInclusive<f64> = 13.5..=22.;
+const MAX_READING_POSITIONS: usize = 128;
 
 impl Default for ReaderLayout {
     fn default() -> Self {
-        Self { translation_margin: DEFAULT_TRANSLATION_MARGIN, annotation_dock: None }
+        Self {
+            translation_margin: DEFAULT_TRANSLATION_MARGIN,
+            annotation_dock: None,
+            font_size: 16.5,
+            serif: false,
+            show_terms: true,
+            reading_positions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct ReadingPosition {
+    lib_key: String,
+    left: f64,
+    right: f64,
+}
+
+impl ReadingPosition {
+    fn valid(&self) -> bool {
+        !self.lib_key.is_empty() && self.lib_key.len() <= 128
+            && [self.left, self.right].into_iter().all(|position| {
+                (0.0..=100_000_000.0).contains(&position)
+            })
     }
 }
 
@@ -839,6 +868,10 @@ impl Default for ReaderLayout {
 pub(crate) struct ReaderLayoutUpdate {
     translation_margin: Option<u8>,
     annotation_dock: Option<AnnotationDock>,
+    font_size: Option<f64>,
+    serif: Option<bool>,
+    show_terms: Option<bool>,
+    reading_position: Option<ReadingPosition>,
 }
 
 fn load_reader_layout(dir: &Path) -> ReaderLayout {
@@ -849,6 +882,11 @@ fn load_reader_layout(dir: &Path) -> ReaderLayout {
     if !TRANSLATION_MARGIN_RANGE.contains(&layout.translation_margin) {
         layout.translation_margin = DEFAULT_TRANSLATION_MARGIN;
     }
+    if !FONT_SIZE_RANGE.contains(&layout.font_size) {
+        layout.font_size = ReaderLayout::default().font_size;
+    }
+    layout.reading_positions.retain(ReadingPosition::valid);
+    layout.reading_positions.truncate(MAX_READING_POSITIONS);
     layout
 }
 
@@ -860,11 +898,19 @@ pub(crate) async fn save_reader_layout(
     State(app): State<Arc<Workbench>>,
     Json(update): Json<ReaderLayoutUpdate>,
 ) -> Result<StatusCode, ApiError> {
-    if update.translation_margin.is_none() && update.annotation_dock.is_none() {
+    if update.translation_margin.is_none() && update.annotation_dock.is_none()
+        && update.font_size.is_none() && update.serif.is_none()
+        && update.show_terms.is_none() && update.reading_position.is_none()
+    {
         return Err(ApiError::bad("请选择要更新的阅读器布局设置。"));
     }
     if update.translation_margin.is_some_and(|margin| !TRANSLATION_MARGIN_RANGE.contains(&margin)) {
         return Err(ApiError::bad("译文页边距应在 4 到 70 px 之间。"));
+    }
+    if update.font_size.is_some_and(|font_size| !FONT_SIZE_RANGE.contains(&font_size))
+        || update.reading_position.as_ref().is_some_and(|position| !position.valid())
+    {
+        return Err(ApiError::bad("阅读器设置超出有效范围。"));
     }
     let dir = &app.zotero.data_dir;
     let _write = app.zotero.reader_layout_write.lock().unwrap_or_else(|e| e.into_inner());
@@ -874,6 +920,20 @@ pub(crate) async fn save_reader_layout(
     }
     if let Some(dock) = update.annotation_dock {
         layout.annotation_dock = Some(dock);
+    }
+    if let Some(size) = update.font_size {
+        layout.font_size = size;
+    }
+    if let Some(serif) = update.serif {
+        layout.serif = serif;
+    }
+    if let Some(show_terms) = update.show_terms {
+        layout.show_terms = show_terms;
+    }
+    if let Some(position) = update.reading_position {
+        layout.reading_positions.retain(|previous| previous.lib_key != position.lib_key);
+        layout.reading_positions.insert(0, position);
+        layout.reading_positions.truncate(MAX_READING_POSITIONS);
     }
     let mut pending = tempfile::NamedTempFile::new_in(dir).map_err(|_| ApiError::disk())?;
     serde_json::to_writer(&mut pending, &layout).map_err(|_| ApiError::disk())?;

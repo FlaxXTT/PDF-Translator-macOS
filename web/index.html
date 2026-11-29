@@ -249,13 +249,15 @@
             <div id="zotero-pane-left" class="z-pane z-pane-left">
               <div class="z-pdf-zoom-dock" id="zotero-pdf-zoom" title="缩放 PDF 原文（支持按住鼠标中键滚动缩放）">
                 <button type="button" id="zotero-zoom-out" title="缩小原文">−</button>
-                <span id="zotero-zoom-label" title="100% 适合栏宽，点击重置">100%</span>
+                <button type="button" id="zotero-zoom-label" title="100% 适合栏宽，点击重置" aria-label="重置原文缩放，适合栏宽">100%</button>
                 <button type="button" id="zotero-zoom-in" title="放大原文">+</button>
               </div>
               <div id="zotero-pdf-stream" class="z-pdf-stream"></div>
               <div id="zotero-en-stream" class="z-text-stream" hidden></div>
             </div>
-            <div id="zotero-splitter" class="z-splitter"></div>
+            <div id="zotero-splitter" class="z-splitter" tabindex="0" role="separator"
+              aria-label="调整原文与译文栏宽" aria-orientation="vertical" aria-controls="zotero-pane-left"
+              aria-valuemin="28" aria-valuemax="72" aria-valuenow="50"></div>
             <div class="z-translation-pane">
               <div id="zotero-pane-right" class="z-pane z-pane-right">
                 <div id="zotero-zh-stream" class="z-tr-stream"></div>

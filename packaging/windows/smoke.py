@@ -172,7 +172,7 @@ def run(app, xpi):
             desktop = launch("--zotero-open")
             base = endpoint(desktop)
             layout = api(base, "/api/zotero/reader-layout")
-            assert layout == {"translation_margin": 70, "annotation_dock": "right"}, layout
+            assert layout["translation_margin"] == 70 and layout["annotation_dock"] == "right", layout
             assert api(base, "/api/state")["active_service"] == profile["name"]
             assert api(base, "/api/service/check", {})["connected"]
             # The web client can consume the queue before this script. The PDF route proves delivery either way.

@@ -149,8 +149,9 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     zoteroDir: "",
     filter: "all",
     sort: "recent",
-    fontSize: Number(localStorage.getItem("z_font_size")) || 16.5,
-    showTerms: localStorage.getItem("z_show_terms") !== "0",
+    fontSize: 16.5,
+    showTerms: true,
+    readingPositions: new Map(),
     thumbCache: new Map(), // lib_key -> dataURL
     thumbQueue: [],
     thumbActive: 0,
@@ -478,7 +479,20 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   /* ─────────────────────────── Reader ─────────────────────────── */
 
+  let paperRequest = 0;
+
+  function releasePaper() {
+    saveReadingPos();
+    state.pageObserver?.disconnect();
+    state.pageNodes.clear();
+    state.visiblePages.clear();
+    state.pdfDoc?.destroy().catch(() => {});
+    state.pdfDoc = null;
+  }
+
   function showLibraryView() {
+    ++paperRequest;
+    releasePaper();
     setMarginPopover(false);
     stopJobPoll();
     state.activeKey = null;
@@ -491,11 +505,19 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   }
 
   async function openPaper(libKey) {
+    const request = ++paperRequest;
+    const isCurrent = () => paperRequest === request;
+    releasePaper();
     setMarginPopover(false);
     els.marginToggle.disabled = true;
     stopJobPoll();
     state.activeKey = libKey;
     state.doc = null;
+    state.info = null;
+    state.job = null;
+    els.glossary.close();
+    closeNoteEditor();
+    closeSearch();
     els.glossaryToggle.disabled = true;
     els.glossaryList.replaceChildren();
     els.glossaryExport.hidden = true;
@@ -506,40 +528,49 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     els.readerBody.hidden = true;
     els.outlineDrawer.hidden = true;
     els.moreMenu.hidden = true;
+    els.moreBtn?.setAttribute("aria-expanded", "false");
     hideFocusRail();
+    els.docTitle.textContent = "";
+    els.docTitle.removeAttribute("title");
     els.statusBox.hidden = false;
     els.statusBox.textContent = "正在读取 Zotero 文献…";
 
+    let pdf;
     try {
       const encoded = encodeURIComponent(libKey);
       const [res] = await Promise.all([zApi(`/api/zotero/doc/${encoded}`), readerLayoutReady]);
-      state.info = res.info;
-      state.job = res.job;
+      if (!isCurrent()) return;
       els.docTitle.textContent = res.info.title;
       els.docTitle.title = res.info.title;
 
       els.statusBox.textContent = "正在加载 PDF 原文…";
-      state.pdfDoc = await openPdfFromUrl(`/api/zotero/pdf/${encoded}`);
+      pdf = await openPdfFromUrl(`/api/zotero/pdf/${encoded}`);
+      if (!isCurrent()) return;
 
       // Preserve sentence boundaries and note anchors in translated papers.
-      const hasSavedWork = res.doc?.sentences.some((sentence) => sentence.z)
-        || res.doc?.annotations?.length || state.job?.running;
-      const needsRefresh = !res.doc || (!hasSavedWork && (
-        res.doc.sentences.some((sentence) => (sentence.t || "").includes("\uFFFD"))
+      let doc = res.doc;
+      const hasSavedWork = doc?.sentences.some((sentence) => sentence.z)
+        || doc?.annotations?.length || res.job?.running;
+      const needsRefresh = !doc || (!hasSavedWork && (
+        doc.sentences.some((sentence) => (sentence.t || "").includes("\uFFFD"))
         || localStorage.getItem(`z_ext_v_${libKey}`) !== "3"
       ));
       if (needsRefresh) {
-        els.statusBox.textContent = `正在解析 PDF 排版并过滤图表文字（共 ${state.pdfDoc.numPages} 页）…`;
-        const extracted = await extractDocument(state.pdfDoc, (p, total) => {
-          els.statusBox.textContent = `正在解析 PDF 排版（${p} / ${total} 页）…`;
+        els.statusBox.textContent = `正在解析 PDF 排版并过滤图表文字（共 ${pdf.numPages} 页）…`;
+        const extracted = await extractDocument(pdf, (p, total) => {
+          if (isCurrent()) els.statusBox.textContent = `正在解析 PDF 排版（${p} / ${total} 页）…`;
         });
+        if (!isCurrent()) return;
         const saved = await zApi(`/api/zotero/doc/${encoded}`, { method: "POST", json: extracted });
-        state.doc = saved.doc;
+        if (!isCurrent()) return;
+        doc = saved.doc;
         localStorage.setItem(`z_ext_v_${libKey}`, "3");
-      } else {
-        state.doc = res.doc;
       }
 
+      state.pdfDoc = pdf;
+      state.doc = doc;
+      state.info = res.info;
+      state.job = res.job;
       els.statusBox.hidden = true;
       els.readerBody.hidden = false;
       els.marginToggle.disabled = false;
@@ -549,26 +580,30 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       renderAnnotations();
       buildOutline();
       els.glossaryToggle.disabled = false;
-      restoreReadingPos(libKey);
+      restoreReadingPos(libKey, isCurrent);
       if (state.job?.running) startJobPoll();
     } catch (e) {
-      els.statusBox.textContent = `打开失败：${e.message}`;
+      if (isCurrent()) els.statusBox.textContent = `打开失败：${e.message}`;
+    } finally {
+      if (pdf && state.pdfDoc !== pdf) pdf.destroy().catch(() => {});
     }
   }
 
   async function buildOutline() {
     if (!els.outlineList || !state.doc) return;
+    const request = paperRequest;
+    const { doc, pdfDoc } = state;
     const entries = [];
     try {
-      const raw = state.pdfDoc ? await state.pdfDoc.getOutline() : null;
+      const raw = pdfDoc ? await pdfDoc.getOutline() : null;
       if (raw && raw.length) {
         const walk = async (items, depth = 0) => {
           for (const it of items) {
             let pageNum = null;
             try {
-              const dest = typeof it.dest === "string" ? await state.pdfDoc.getDestination(it.dest) : it.dest;
+              const dest = typeof it.dest === "string" ? await pdfDoc.getDestination(it.dest) : it.dest;
               if (Array.isArray(dest) && dest[0]) {
-                pageNum = (await state.pdfDoc.getPageIndex(dest[0])) + 1;
+                pageNum = (await pdfDoc.getPageIndex(dest[0])) + 1;
               }
             } catch {}
             if (it.title && pageNum) entries.push({ title: it.title.trim(), page: pageNum, depth });
@@ -579,10 +614,11 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       }
     } catch {}
 
+    if (request !== paperRequest) return;
     if (!entries.length) {
-      for (const p of state.doc.paragraphs || []) {
+      for (const p of doc.paragraphs || []) {
         if (p.k !== "heading") continue;
-        const s = state.doc.sentences[p.a];
+        const s = doc.sentences[p.a];
         if (!s) continue;
         entries.push({ title: (stripTermMarkup(s.z) || s.t).slice(0, 72), page: p.p, sid: p.a, depth: 0 });
       }
@@ -616,7 +652,6 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   function applyFontSize(size) {
     state.fontSize = Math.max(13.5, Math.min(22, Math.round(size * 2) / 2));
-    localStorage.setItem("z_font_size", String(state.fontSize));
     els.panel.style.setProperty("--z-font-size", `${state.fontSize}px`);
     if (els.fontLabel) els.fontLabel.textContent = String(state.fontSize);
   }
@@ -1544,8 +1579,12 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     }
   });
 
-  els.fontDec?.addEventListener("click", () => applyFontSize(state.fontSize - 1));
-  els.fontInc?.addEventListener("click", () => applyFontSize(state.fontSize + 1));
+  function changeFontSize(step) {
+    applyFontSize(state.fontSize + step);
+    saveReaderLayout({ font_size: state.fontSize }, "字号保存失败");
+  }
+  els.fontDec?.addEventListener("click", () => changeFontSize(-1));
+  els.fontInc?.addEventListener("click", () => changeFontSize(1));
   applyFontSize(state.fontSize);
 
   const marginPopoverPosition = { top: 6, right: 6 };
@@ -1661,6 +1700,11 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   const readerLayoutReady = zApi("/api/zotero/reader-layout").then((layout) => {
     if (!marginEdited) applyTranslationMargin(layout.translation_margin);
     if (focusRailDocks.includes(layout.annotation_dock)) annotationDock = layout.annotation_dock;
+    if (Number.isFinite(layout.font_size)) applyFontSize(layout.font_size);
+    applySerif(Boolean(layout.serif));
+    if (typeof layout.show_terms === "boolean") state.showTerms = layout.show_terms;
+    syncTermToggleUI();
+    for (const position of layout.reading_positions || []) state.readingPositions.set(position.lib_key, position);
   }).catch(() => {});
 
   els.btnBack.addEventListener("click", showLibraryView);
@@ -1671,10 +1715,14 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   els.zoomIn.addEventListener("click", () => stepPdfZoom(0.15, 0.65, 2));
   els.zoomOut.addEventListener("click", () => stepPdfZoom(-0.15, 0.65, 2));
 
-  els.fontToggle.addEventListener("click", () => {
-    state.serif = !state.serif;
+  function applySerif(serif) {
+    state.serif = serif;
     els.zhStream.classList.toggle("serif", state.serif);
     els.fontToggle.textContent = state.serif ? "切换黑体" : "切换宋体";
+  }
+  els.fontToggle.addEventListener("click", () => {
+    applySerif(!state.serif);
+    saveReaderLayout({ serif: state.serif }, "字体保存失败");
   });
 
   els.btnSearch.addEventListener("click", () => (els.searchBar.hidden ? openSearch() : closeSearch()));
@@ -1696,36 +1744,41 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     return m ? Number(m[1]) : 1;
   }
 
-  function saveReadingPos() {
-    if (!state.activeKey || els.readerView.hidden) return;
-    try {
-      localStorage.setItem(`z_pos_${state.activeKey}`, JSON.stringify({
-        left: els.paneLeft.scrollTop,
-        right: els.paneRight.scrollTop,
-        page: currentPageNumber(),
-      }));
-    } catch {}
-  }
-
-  function restoreReadingPos(libKey) {
-    try {
-      const raw = localStorage.getItem(`z_pos_${libKey}`);
-      if (!raw) return;
-      const pos = JSON.parse(raw);
-      requestAnimationFrame(() => {
-        if (typeof pos.left === "number") els.paneLeft.scrollTop = pos.left;
-        if (typeof pos.right === "number") els.paneRight.scrollTop = pos.right;
-      });
-    } catch {}
-  }
-
   let posTimer;
+
+  function saveReadingPos() {
+    if (posTimer === undefined) return;
+    clearTimeout(posTimer);
+    posTimer = undefined;
+    if (!state.activeKey || els.readerBody.hidden) return;
+    const position = {
+      lib_key: state.activeKey,
+      left: Math.max(0, els.paneLeft.scrollTop),
+      right: Math.max(0, els.paneRight.scrollTop),
+    };
+    state.readingPositions.set(position.lib_key, position);
+    saveReaderLayout({ reading_position: position }, "阅读位置保存失败");
+  }
+
+  function restoreReadingPos(libKey, isCurrent) {
+    const pos = state.readingPositions.get(libKey);
+    requestAnimationFrame(() => {
+      if (!isCurrent()) return;
+      els.paneLeft.scrollTop = pos?.left ?? 0;
+      els.paneRight.scrollTop = pos?.right ?? 0;
+    });
+  }
+
   for (const pane of [els.paneLeft, els.paneRight]) {
     pane.addEventListener("scroll", () => {
+      if (els.readerBody.hidden) return;
       clearTimeout(posTimer);
       posTimer = setTimeout(saveReadingPos, 250);
     }, { passive: true });
   }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveReadingPos();
+  });
 
   els.zoomLabel.addEventListener("click", () => applyPdfZoom(1));
 
@@ -1812,26 +1865,40 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
   });
   els.focusClear.addEventListener("click", () => focusSentence(null));
 
-  // Splitter drag
-  let dragging = false;
-  els.splitter.addEventListener("pointerdown", (ev) => {
-    dragging = true;
+  let splitPercent = 50;
+  function resizeReaderSplit(percent) {
+    splitPercent = Math.max(28, Math.min(72, percent));
+    els.paneLeft.style.flex = `0 0 ${splitPercent.toFixed(2)}%`;
+    els.splitter.setAttribute("aria-valuenow", String(Math.round(splitPercent)));
+  }
+
+  els.splitter.addEventListener("keydown", (event) => {
+    const sizes = { ArrowLeft: splitPercent - 2, ArrowRight: splitPercent + 2, Home: 28, End: 72 };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    resizeReaderSplit(sizes[event.key]);
+  });
+
+  let splitPointer;
+  els.splitter.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || splitPointer !== undefined) return;
+    splitPointer = event.pointerId;
     els.splitter.classList.add("dragging");
-    els.splitter.setPointerCapture(ev.pointerId);
+    els.splitter.setPointerCapture(event.pointerId);
   });
-  els.splitter.addEventListener("pointermove", (ev) => {
-    if (!dragging) return;
-    const rect = els.split.getBoundingClientRect();
-    const ratio = Math.max(0.28, Math.min(0.72, (ev.clientX - rect.left) / rect.width));
-    els.paneLeft.style.flex = `0 0 ${(ratio * 100).toFixed(2)}%`;
+  els.splitter.addEventListener("pointermove", (event) => {
+    if (splitPointer !== event.pointerId) return;
+    const bounds = els.split.getBoundingClientRect();
+    resizeReaderSplit(100 * (event.clientX - bounds.left) / bounds.width);
   });
-  const endDrag = () => {
-    dragging = false;
+  const endSplitDrag = (event) => {
+    if (splitPointer !== event.pointerId) return;
+    splitPointer = undefined;
     els.splitter.classList.remove("dragging");
   };
-  els.splitter.addEventListener("pointerup", endDrag);
-  els.splitter.addEventListener("pointercancel", endDrag);
-  els.splitter.addEventListener("lostpointercapture", endDrag);
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    els.splitter.addEventListener(event, endSplitDrag);
+  }
 
   // Shortcuts (⌘F search, ⌘+/⌘−/⌘0 PDF zoom, Esc close)
   window.addEventListener("keydown", (ev) => {
@@ -2252,7 +2319,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
 
   els.termToggle?.addEventListener("click", () => {
     state.showTerms = !state.showTerms;
-    localStorage.setItem("z_show_terms", state.showTerms ? "1" : "0");
+    saveReaderLayout({ show_terms: state.showTerms }, "术语显示设置保存失败");
     syncTermToggleUI();
     if (!state.showTerms && els.termTip) els.termTip.hidden = true;
     toast(state.showTerms ? "已开启术语高亮（悬浮查看英文原词）" : "已隐藏术语高亮");
