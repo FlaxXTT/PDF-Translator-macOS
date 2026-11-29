@@ -13,7 +13,7 @@ async function zApi(path, { method = "GET", json, keepalive = false } = {}) {
     headers["content-type"] = "application/json";
     body = JSON.stringify(json);
   }
-  const res = await fetch(path, { method, headers, body, keepalive });
+  const res = await fetch(path, { method, headers, body, keepalive, cache: "no-store" });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
@@ -308,7 +308,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       await page.render({ canvasContext: ctx, viewport }).promise;
       return canvas.toDataURL("image/png");
     } finally {
-      pdf.destroy?.();
+      pdf.loadingTask.destroy().catch(() => {});
     }
   }
 
@@ -482,7 +482,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     state.pageObserver?.disconnect();
     state.pageNodes.clear();
     state.visiblePages.clear();
-    state.pdfDoc?.destroy().catch(() => {});
+    state.pdfDoc?.loadingTask.destroy().catch(() => {});
     state.pdfDoc = null;
   }
 
@@ -581,7 +581,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     } catch (e) {
       if (isCurrent()) els.statusBox.textContent = `打开失败：${e.message}`;
     } finally {
-      if (pdf && state.pdfDoc !== pdf) pdf.destroy().catch(() => {});
+      if (pdf && state.pdfDoc !== pdf) pdf.loadingTask.destroy().catch(() => {});
     }
   }
 
