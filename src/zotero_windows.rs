@@ -166,6 +166,14 @@ fn same_path(first: &Path, second: &Path) -> bool {
         .is_some_and(|path| second.canonicalize().ok() == Some(path))
 }
 
+fn profile_locked(profile: &Path) -> bool {
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(profile.join("parent.lock"))
+        .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
 fn default_profile<'a>(
     profiles: &'a [Profile],
     marker: Option<&PluginMarker>,
@@ -177,15 +185,9 @@ fn default_profile<'a>(
                 .find(|profile| same_path(&profile.path, &marker.profile))
         })
         .or_else(|| {
-            profiles.iter().find(|profile| {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(0)
-                    .open(profile.path.join("parent.lock"))
-                    .is_err_and(|error| {
-                        error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
-                    })
-            })
+            profiles
+                .iter()
+                .find(|profile| profile_locked(&profile.path))
         })
         .or_else(|| profiles.first())
 }
@@ -277,22 +279,20 @@ fn installed(profile: &Path) -> (bool, bool) {
     (xpi.is_some(), xpi.as_deref() == Some(BUNDLED_XPI))
 }
 
-fn addon_configured(profile: &Path, version: &str) -> bool {
-    let Ok(raw) = fs::read(profile.join("extensions.json")) else {
-        return false;
-    };
-    let Ok(database) = serde_json::from_slice::<Value>(&raw) else {
-        return false;
-    };
-    database["addons"].as_array().is_some_and(|addons| {
-        addons.iter().any(|addon| {
-            addon["id"].as_str() == Some(PLUGIN_ID)
-                && addon["version"].as_str() == Some(version)
-                && addon["active"].as_bool() == Some(true)
+fn addon_enabled(profile: &Path, version: &str) -> Option<bool> {
+    let raw = fs::read(profile.join("extensions.json")).ok()?;
+    let database = serde_json::from_slice::<Value>(&raw).ok()?;
+    database["addons"]
+        .as_array()?
+        .iter()
+        .find(|addon| {
+            addon["id"].as_str() == Some(PLUGIN_ID) && addon["version"].as_str() == Some(version)
+        })
+        .map(|addon| {
+            addon["active"].as_bool() == Some(true)
                 && addon["userDisabled"].as_bool() != Some(true)
                 && addon["appDisabled"].as_bool() != Some(true)
         })
-    })
 }
 
 pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
@@ -310,10 +310,9 @@ pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
             version.as_ref() == Some(&marker.version) && same_path(&p.path, &marker.profile)
         })
     });
-    let configured = current
-        && profile
-            .zip(version.as_deref())
-            .is_some_and(|(p, version)| addon_configured(&p.path, version));
+    let registered = profile
+        .zip(version.as_deref())
+        .and_then(|(p, version)| addon_enabled(&p.path, version));
     let bridge_url = fs::read(data.join("bridge.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -329,7 +328,8 @@ pub(super) fn plugin_status(data: &Path, selected: Option<&str>) -> Value {
         "plugin_installed": present,
         "up_to_date": current,
         "plugin_enabled": enabled,
-        "plugin_configured": configured,
+        "plugin_recognized": current && registered.is_some(),
+        "plugin_configured": current && registered == Some(true),
         "plugin_id": PLUGIN_ID,
         "bridge_url": bridge_url,
     })
@@ -394,15 +394,22 @@ pub(super) fn configure_plugin(
         .ok_or("未找到所选 Zotero 配置。请打开 Zotero 一次并刷新后重试。")?;
     let extensions = profile.path.join("extensions");
     let xpi = extensions.join(PLUGIN_XPI_NAME);
-
-    if install
-        && marker
-            .as_ref()
-            .is_some_and(|m| same_path(&m.profile, &profile.path))
-        && installed(&profile.path).1
-        && extension_version().as_ref() == marker.as_ref().map(|m| &m.version)
-    {
-        windows_shell::activate(marker.as_ref().unwrap().pid);
+    let current = installed(&profile.path).1;
+    let version = extension_version();
+    let registered = current
+        && version
+            .as_deref()
+            .and_then(|version| addon_enabled(&profile.path, version))
+            .is_some();
+    let running_plugin = marker.as_ref().filter(|m| {
+        current && version.as_ref() == Some(&m.version) && same_path(&m.profile, &profile.path)
+    });
+    if install && (running_plugin.is_some() || registered && profile_locked(&profile.path)) {
+        if let Some(marker) = running_plugin {
+            windows_shell::activate(marker.pid);
+        } else {
+            let _ = processes.iter().copied().any(windows_shell::activate);
+        }
         return Ok(json!({ "ok": true, "status": plugin_status(data, selected) }));
     }
     if !processes.is_empty() {
@@ -419,7 +426,7 @@ pub(super) fn configure_plugin(
         }
     }
 
-    if install {
+    if install && !registered {
         fs::create_dir_all(&extensions).map_err(|e| format!("无法创建 Zotero 扩展目录：{e}"))?;
         let mut pending =
             tempfile::NamedTempFile::new_in(&extensions).map_err(|e| e.to_string())?;
@@ -430,9 +437,20 @@ pub(super) fn configure_plugin(
         pending
             .persist(&xpi)
             .map_err(|e| format!("无法安装插件文件：{e}"))?;
-    } else if let Err(error) = fs::remove_file(&xpi) {
-        if error.kind() != io::ErrorKind::NotFound {
-            return Err(format!("无法卸载 Zotero 插件：{error}"));
+    } else if !install {
+        if let Err(error) = fs::remove_file(&xpi) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(format!("无法卸载 Zotero 插件：{error}"));
+            }
+        }
+    }
+    if !install || !registered {
+        // Zotero caches detected add-ons between launches. Rebuild that
+        // cache so it discovers this XPI while keeping its enablement policy.
+        if let Err(error) = fs::remove_file(profile.path.join("addonStartup.json.lz4")) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(format!("无法刷新 Zotero 扩展缓存：{error}"));
+            }
         }
     }
     match fs::remove_file(data.join("zotero-plugin.json")) {
@@ -448,7 +466,12 @@ pub(super) fn configure_plugin(
         .map_err(|e| format!("无法重新打开 Zotero：{e}"))?;
     if install {
         wait_until(
-            || plugin_status(data, selected)["plugin_enabled"].as_bool() == Some(true),
+            || {
+                let status = plugin_status(data, selected);
+                status["plugin_enabled"].as_bool() == Some(true)
+                    || (status["plugin_recognized"].as_bool() == Some(true)
+                        && status["plugin_configured"].as_bool() == Some(false))
+            },
             12,
         );
     }

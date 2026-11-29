@@ -7,11 +7,18 @@ from pathlib import Path
 from subprocess import Popen, run
 import tempfile
 from time import sleep
+from urllib.error import HTTPError
 import winreg
 
 from pywinauto import Desktop, keyboard
 
 from smoke import api, eventually
+
+
+def zotero_window():
+    return next((window for window in Desktop(backend="win32").windows(
+        class_name="MozillaWindowClass", title_re=".*Zotero.*",
+    ) if window.is_visible()), None)
 
 
 def visible_control(pid, title, control_type):
@@ -20,6 +27,18 @@ def visible_control(pid, title, control_type):
             if wrapper.is_visible():
                 return wrapper
     return None
+
+
+def click_tools(pid, label):
+    tools = visible_control(pid, "Tools", "MenuItem")
+    if tools:
+        tools.click_input()
+    else:
+        window = eventually(zotero_window, seconds=12)
+        window.set_focus()
+        keyboard.send_keys("%t")
+    entry = eventually(lambda: visible_control(pid, label, "MenuItem"), seconds=12)
+    entry.click_input()
 
 
 def read_bridge(data):
@@ -66,9 +85,22 @@ def test(zotero, app):
         try:
             base = eventually(lambda: read_bridge(data).get("url"))
             eventually(lambda: api(base, "/api/zotero/plugin-status")["zotero_running"])
-            eventually(lambda: (root / "library" / "zotero.sqlite").is_file(), seconds=35)
-            installed = api(base, "/api/zotero/plugin-install", {}, timeout=50)["status"]
+            eventually(zotero_window, seconds=35)
+            try:
+                installed = api(base, "/api/zotero/plugin-install", {}, timeout=50)["status"]
+            except HTTPError as error:
+                raise AssertionError(error.read().decode("utf-8")) from error
             assert installed["plugin_installed"], "The plugin was not copied to the fixture profile"
+            registered = eventually(lambda: api(base, "/api/zotero/plugin-status"),
+                                    lambda value: value["plugin_recognized"], 24)
+            if not registered["plugin_enabled"] and not registered["plugin_configured"]:
+                main = eventually(zotero_window, seconds=12)
+                click_tools(main.process_id(), "Plugins")
+                def enable_button():
+                    return (visible_control(main.process_id(), "Enable", "Button")
+                            or visible_control(main.process_id(), "Enable", "CheckBox"))
+                eventually(enable_button, seconds=15).click_input()
+                print("Zotero recognized the bundled XPI and required a user click to enable it.")
             status = eventually(lambda: api(base, "/api/zotero/plugin-status"),
                                 lambda value: value["plugin_enabled"], 24)
             assert status["profile_count"] == 1
@@ -80,21 +112,10 @@ def test(zotero, app):
             translator.wait(10)
             (data / "bridge.json").unlink(missing_ok=True)
 
-            def open_from_tools():
-                tools = visible_control(pid, "Tools", "MenuItem")
-                if tools:
-                    tools.click_input()
-                else:
-                    main = eventually(lambda: next(iter(Desktop(backend="uia").windows(process=pid, title_re=".*Zotero.*")), None), seconds=12)
-                    main.set_focus()
-                    keyboard.send_keys("%t")
-                command = eventually(lambda: visible_control(pid, "打开 PDF Translator", "MenuItem"), seconds=12)
-                command.click_input()
-
-            open_from_tools()
+            click_tools(pid, "打开 PDF Translator")
             bridge = eventually(lambda: read_bridge(data), seconds=25)
             assert api(bridge["url"], "/api/state")
-            open_from_tools()
+            click_tools(pid, "打开 PDF Translator")
             sleep(1.5)
             assert read_bridge(data)["pid"] == bridge["pid"]
             print("The real Zotero Tools menu launches the app and reuses its running Windows instance.")
