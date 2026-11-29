@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::{
     Arc,
@@ -18,7 +19,7 @@ use crate::workbench::{self, Workbench};
 pub(crate) struct RuntimePaths {
     web: PathBuf,
     assets: PathBuf,
-    data: PathBuf,
+    pub(crate) data: PathBuf,
     legacy_profiles: Option<PathBuf>,
     legacy_settings: Option<PathBuf>,
     pub(crate) log: PathBuf,
@@ -39,7 +40,10 @@ impl RuntimePaths {
             .map(PathBuf::from)
             .or_else(|| {
                 let binary = executable.parent()?;
-                (binary.file_name()? == "MacOS").then(|| binary.parent().unwrap().join("Resources"))
+                #[cfg(target_os = "macos")]
+                return (binary.file_name()? == "MacOS").then(|| binary.parent().unwrap().join("Resources"));
+                #[cfg(windows)]
+                return Some(binary.join("Resources"));
             })
             .map_or_else(env::current_dir, Ok)?;
         let web = resources.join("web");
@@ -49,7 +53,7 @@ impl RuntimePaths {
                 format!("Could not find the {APP_NAME} resources."),
             ));
         }
-        let home = env::var_os("HOME").map(PathBuf::from);
+        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
         let data_override = env::var_os("HERMENEUEIN_DATA").map(PathBuf::from);
         let data = data_override
             .clone()
@@ -59,8 +63,11 @@ impl RuntimePaths {
                     .map(|workspace| workspace.join("hermeneuein-data"))
             })
             .or_else(|| {
-                home.as_ref()
-                    .map(|home| home.join("Library/Application Support/Hermeneuein"))
+                #[cfg(windows)]
+                return env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|dir| dir.join("Hermeneuein"));
+                #[cfg(target_os = "macos")]
+                return home.as_ref()
+                    .map(|home| home.join("Library/Application Support/Hermeneuein"));
             })
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Could not find the application data directory."))?;
         Ok(Self {
@@ -161,7 +168,10 @@ impl Backend {
             bridge_path,
         };
         if browser && env::var_os("HERMENEUEIN_NO_OPEN").is_none() {
+            #[cfg(target_os = "macos")]
             let _ = Command::new("/usr/bin/open").arg(backend.url()).spawn();
+            #[cfg(windows)]
+            let _ = crate::windows_shell::open(backend.url().as_ref());
         }
         Ok(backend)
     }

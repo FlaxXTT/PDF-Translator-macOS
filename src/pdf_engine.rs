@@ -28,7 +28,10 @@ mod tests;
 
 const FONT_CATALOG: &str = include_str!("data/babeldoc-fonts.json");
 const DOC_LAYOUT: &str = "doclayout_yolo_docstructbench_imgsz1024.onnx";
+#[cfg(target_os = "macos")]
 const ONNX_LIBRARY: &str = "libonnxruntime.1.32.0.dylib";
+#[cfg(windows)]
+const ONNX_LIBRARY: &str = "onnxruntime.dll";
 
 #[derive(Clone, Debug)]
 pub struct PdfOptions {
@@ -176,7 +179,7 @@ pub fn run(
         return Err("This PDF has no pages.".into());
     }
     let selected = select_pages(&opts.pages, count)?;
-    let sections = paper_sections::inspect(input, || cancel.check())?;
+    let sections = paper_sections::inspect(input, assets, || cancel.check())?;
     let translation_pages: BTreeSet<_> = selected
         .iter()
         .copied()

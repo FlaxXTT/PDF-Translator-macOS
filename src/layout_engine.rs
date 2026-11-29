@@ -1,8 +1,11 @@
 //! Local DocLayout-YOLO inference and the page geometry it consumes.
 
+#[cfg(target_os = "macos")]
 use std::ffi::{CString, c_char, c_void};
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
@@ -26,8 +29,12 @@ const CLASS_NAMES: [&str; 10] = [
 
 pub struct LayoutModel {
     session: Session,
+    #[cfg(target_os = "macos")]
     document: OwnedCf,
+    #[cfg(target_os = "macos")]
     _provider: OwnedCf,
+    #[cfg(windows)]
+    document: crate::pdfium::Document,
 }
 
 impl LayoutModel {
@@ -62,6 +69,8 @@ impl LayoutModel {
             .map_err(|error| format!("Could not configure layout detection ({error})."))?
             .commit_from_file(model_path)
             .map_err(|error| format!("Could not load the layout detection model ({error})."))?;
+        #[cfg(target_os = "macos")]
+        {
         let path = CString::new(source.as_os_str().as_bytes())
             .map_err(|_| "The PDF path is invalid.")?;
         // Use one CoreGraphics document for every page in this translation.
@@ -77,6 +86,12 @@ impl LayoutModel {
             (document, provider)
         };
         Ok(Self { session, document, _provider: provider })
+        }
+        #[cfg(windows)]
+        {
+            let document = crate::pdfium::Document::open(source, &runtime_path.with_file_name("pdfium.dll"))?;
+            Ok(Self { session, document })
+        }
     }
 
     pub fn infer(
@@ -178,6 +193,10 @@ fn sample_positions(size: usize, resized: usize) -> Vec<(usize, usize, f32)> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+mod mac {
+use super::*;
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 struct Rect {
@@ -201,8 +220,8 @@ type Native = *mut c_void;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGDataProviderCreateWithFilename(filename: *const c_char) -> Native;
-    fn CGPDFDocumentCreateWithProvider(provider: Native) -> Native;
+    pub(super) fn CGDataProviderCreateWithFilename(filename: *const c_char) -> Native;
+    pub(super) fn CGPDFDocumentCreateWithProvider(provider: Native) -> Native;
     fn CGPDFDocumentGetPage(document: Native, page_number: usize) -> Native;
     fn CGPDFPageGetBoxRect(page: Native, kind: i32) -> Rect;
     fn CGColorSpaceCreateDeviceRGB() -> Native;
@@ -228,14 +247,14 @@ unsafe extern "C" {
     fn CFRelease(value: Native);
 }
 
-struct OwnedCf(NonNull<c_void>);
+pub(super) struct OwnedCf(NonNull<c_void>);
 
 impl OwnedCf {
-    fn new(value: Native, message: &str) -> Result<Self, String> {
+    pub(super) fn new(value: Native, message: &str) -> Result<Self, String> {
         NonNull::new(value).map(Self).ok_or_else(|| message.into())
     }
 
-    fn get(&self) -> Native {
+    pub(super) fn get(&self) -> Native {
         self.0.as_ptr()
     }
 }
@@ -247,7 +266,7 @@ impl Drop for OwnedCf {
     }
 }
 
-fn rasterize(
+pub(super) fn rasterize(
     document: &OwnedCf,
     page_number: usize,
     display_transform: Option<([f64; 2], [f64; 6])>,
@@ -263,20 +282,7 @@ fn rasterize(
         let media = CGPDFPageGetBoxRect(page, 0);
         let point_size = display_transform
             .map_or([media.x + media.width, media.y + media.height], |(size, _)| size);
-        if point_size
-            .iter()
-            .any(|edge| !edge.is_finite() || *edge <= 0.0)
-        {
-            return Err("The PDF page dimensions are invalid.".into());
-        }
-        let long_edge = point_size[0].max(point_size[1]);
-        let target = MODEL_EDGE as f64;
-        let scale = if long_edge <= 2.0 * target {
-            1.0
-        } else {
-            ((target * 72.0 / long_edge).floor().max(1.0) / 72.0).min(2.0 * target / long_edge)
-        };
-        let [width, height] = point_size.map(|edge| (edge * scale).ceil().max(1.0) as usize);
+        let ([width, height], scale) = raster_size(point_size)?;
         let mut pixels = vec![255_u8; width * height * 4];
         let space = OwnedCf::new(CGColorSpaceCreateDeviceRGB(), "Could not initialize the page image color space.")?;
         const RGBX_BITMAP: u32 = 5; // kCGImageAlphaNoneSkipLast
@@ -316,4 +322,42 @@ fn rasterize(
             pixels,
         })
     }
+}
+}
+
+#[cfg(target_os = "macos")]
+use mac::{CGDataProviderCreateWithFilename, CGPDFDocumentCreateWithProvider, OwnedCf, rasterize};
+
+fn raster_size(point_size: [f64; 2]) -> Result<([usize; 2], f64), String> {
+    if point_size
+        .iter()
+        .any(|edge| !edge.is_finite() || *edge <= 0.0)
+    {
+        return Err("The PDF page dimensions are invalid.".into());
+    }
+    let long_edge = point_size[0].max(point_size[1]);
+    let target = MODEL_EDGE as f64;
+    let scale = if long_edge <= 2.0 * target {
+        1.0
+    } else {
+        ((target * 72.0 / long_edge).floor().max(1.0) / 72.0).min(2.0 * target / long_edge)
+    };
+    let [width, height] = point_size.map(|edge| (edge * scale).ceil().max(1.0) as usize);
+    Ok(([width, height], scale))
+}
+
+#[cfg(windows)]
+fn rasterize(
+    document: &crate::pdfium::Document,
+    page_number: usize,
+    display_transform: Option<([f64; 2], [f64; 6])>,
+) -> Result<PageRaster, String> {
+    document.page(page_number, |page| {
+        let [_, _, right, top] = page.media_box();
+        let point_size = display_transform.map_or([right, top], |(size, _)| size);
+        let ([width, height], scale) = raster_size(point_size)?;
+        let mut pixels = vec![255; width * height * 4];
+        page.render(&mut pixels, [width, height], display_transform.is_none(), scale)?;
+        Ok(PageRaster { point_size, width, height, pixels })
+    })
 }

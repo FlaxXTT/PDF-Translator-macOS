@@ -1,0 +1,68 @@
+name: Windows x64 and macOS regression
+
+on:
+  push:
+    branches: [codex/windows-x64]
+  pull_request:
+    paths:
+      - .github/workflows/windows-x64.yml
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - packaging/**
+      - src/**
+      - web/**
+      - zotero-plugin/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select x64 MSVC tools
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          node --check zotero-plugin/bootstrap.js
+          node --check zotero-plugin/content/core.js
+      - name: Run Rust tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Package Windows and XPI
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup.' }
+          }
+          ./packaging/windows/build.ps1 -Output dist/windows-x64
+      - name: Install and smoke test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem dist/windows-x64/*-setup.exe | Select-Object -First 1
+          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup failed with code $($install.ExitCode)." }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs/PDF Translator'
+          python packaging/windows/smoke.py "$dir/PDF Translator.exe" 'dist/windows-x64/pdf-translator-zotero.xpi'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows smoke test failed.' }
+          $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$dir/PDF Translator.exe")) { throw 'Uninstall failed.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-translator-build28-windows-x64
+          path: dist/windows-x64/*
+          if-no-files-found: error
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run shared and macOS tests
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo test --locked

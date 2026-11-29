@@ -1,6 +1,6 @@
-/* PDF Translator Bridge for Zotero — ultra-lightweight handoff to PDF Translator.app.
+/* PDF Translator Bridge for Zotero — ultra-lightweight handoff to PDF Translator.
  * All UI, settings, translation, bilingual linking, search, and isolated storage
- * live inside PDF Translator for macOS.
+ * live inside PDF Translator.
  */
 
 /* global Zotero, Services, IOUtils, PathUtils, Cc, Ci */
@@ -17,13 +17,35 @@
 			this.windowState = new WeakMap();
 		}
 
-		async init({ id }) {
+		async init({ id, version }) {
 			this.pluginID = id;
+			this.version = version;
 			this._registerReaderButton();
+			if (Zotero.isWin) {
+				try {
+					const dir = this.appDataDir();
+					await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true });
+					const marker = PathUtils.join(dir, "zotero-plugin.json");
+					await IOUtils.writeJSON(marker, {
+						pid: Services.appinfo.processID,
+						version,
+						profile: Services.dirsvc.get("ProfD", Ci.nsIFile).path,
+					}, { tmpPath: marker + ".tmp" });
+				}
+				catch (error) { Zotero.logError(error); }
+			}
 			Zotero.debug("[PDF Translator Bridge] ready");
 		}
 
 		shutdown() {
+			if (Zotero.isWin) {
+				const path = PathUtils.join(this.appDataDir(), "zotero-plugin.json");
+				IOUtils.readJSON(path).then((marker) => {
+					if (marker.pid === Services.appinfo.processID && marker.version === this.version) {
+						return IOUtils.remove(path, { ignoreAbsent: true });
+					}
+				}).catch((error) => Zotero.debug(error));
+			}
 			for (const win of [...this.windows]) this.removeFromWindow(win);
 			try {
 				if (this._toolbarHandler) {
@@ -34,6 +56,7 @@
 		}
 
 		appDataDir() {
+			if (Zotero.isWin) return PathUtils.join(this.localAppData(), "Hermeneuein");
 			const home = Services.dirsvc.get("Home", Ci.nsIFile).path;
 			return PathUtils.join(home, "Library", "Application Support", "Hermeneuein");
 		}
@@ -98,7 +121,24 @@
 			};
 		}
 
+		localAppData() {
+			return Services.dirsvc.get("LocalAppData", Ci.nsIFile).path;
+		}
+
+		windowsExecutable() {
+			const exe = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+			exe.initWithPath(PathUtils.join(this.localAppData(), "Programs", "PDF Translator", "PDF Translator.exe"));
+			if (!exe.isFile()) throw new Error("找不到 PDF Translator。请先为当前 Windows 用户运行安装程序。");
+			return exe;
+		}
+
 		launchApp() {
+			if (Zotero.isWin) {
+				const proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
+				proc.init(this.windowsExecutable());
+				proc.runw(false, ["--zotero-open"], 1);
+				return;
+			}
 			const openBin = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
 			openBin.initWithPath("/usr/bin/open");
 			const proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
@@ -111,13 +151,29 @@
 			try {
 				const payload = await this.resolveItem(itemID);
 				const dataDir = this.appDataDir();
+				if (Zotero.isWin) {
+					this.windowsExecutable();
+					const queue = PathUtils.join(dataDir, "zotero-open");
+					await IOUtils.makeDirectory(queue, { createAncestors: true, ignoreExisting: true });
+					const name = Date.now() + "-" + Services.uuid.generateUUID().toString() + ".json";
+					const request = PathUtils.join(queue, name);
+					await IOUtils.writeJSON(request, payload, { tmpPath: request + ".tmp" });
+					try {
+						this.launchApp();
+					}
+					catch (error) {
+						await IOUtils.remove(request, { ignoreAbsent: true });
+						throw error;
+					}
+					return;
+				}
 				const bridgePath = PathUtils.join(dataDir, "bridge.json");
 
 				// 1. Try handing off directly to a running PDF Translator.app instance
 				if (await IOUtils.exists(bridgePath)) {
 					try {
 						const bridge = await IOUtils.readJSON(bridgePath);
-						if (bridge?.url) {
+						if (/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge?.url)) {
 							const res = await Zotero.HTTP.request("POST", `${bridge.url}/api/zotero/open`, {
 								body: JSON.stringify(Object.assign({}, payload, { activate: true })),
 								headers: {
@@ -155,7 +211,12 @@
 			}
 			const items = win.ZoteroPane?.getSelectedItems() || [];
 			if (items.length) return this.openInApp(items[0].id, win);
-			this.launchApp();
+			try {
+				this.launchApp();
+			}
+			catch (error) {
+				Services.prompt.alert(win, "PDF Translator", error.message || String(error));
+			}
 		}
 
 		addToWindow(win) {

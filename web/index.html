@@ -401,7 +401,7 @@
               <div class="zset-head">
                 <div>
                   <h2 class="zset-title">Zotero 插件接入</h2>
-                  <p class="zset-sub">将 PDF Translator 接入 Zotero，右键论文或按 ⌥⌘T 即可一键打开中英对照</p>
+                  <p class="zset-sub" id="settings-zotero-shortcut">将 PDF Translator 接入 Zotero，右键论文或按 ⌥⌘T 即可一键打开中英对照</p>
                 </div>
                 <span id="settings-zotero-badge" class="zset-badge">检测中…</span>
               </div>
@@ -417,12 +417,18 @@
                 </div>
               </div>
 
+              <label id="settings-zotero-profile-row" class="zset-profile-row" hidden>
+                Zotero 配置 <select id="settings-zotero-profile"></select>
+              </label>
               <div class="zset-actions">
                 <button type="button" class="primary" id="settings-zotero-install">一键配置并唤起 Zotero</button>
                 <button type="button" class="secondary danger" id="settings-zotero-uninstall" hidden>卸载插件</button>
               </div>
-              <p class="zset-note">
+              <p class="zset-note" id="settings-zotero-notice">
                 无论 Zotero 是否打开，点击后都会自动写入内置的 5 KB 轻量桥接插件并唤起 Zotero；更换新电脑也能一键完成。
+              </p>
+              <p class="zset-note" id="settings-zotero-enable" hidden>
+                如 Zotero 提示确认，请在「工具 → 插件」启用 PDF Translator。也可<a href="/api/zotero/plugin-package" download>下载 XPI</a>手动安装。
               </p>
             </div>
 

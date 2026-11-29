@@ -1,6 +1,8 @@
 import { pdfPixelRatio } from "/preview.js";
 import { openPdfFromUrl, extractDocument } from "/zotero-extract.js";
 
+const onWindows = navigator.platform.startsWith("Win");
+const zoteroShortcut = onWindows ? "Ctrl+Alt+T" : "⌥⌘T";
 const byId = (id) => document.getElementById(id);
 
 async function zApi(path, { method = "GET", json, keepalive = false } = {}) {
@@ -46,6 +48,9 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     pluginBannerText: byId("zotero-plugin-banner-text"),
     bannerInstall: byId("zotero-banner-install"),
     settingsStatus: byId("settings-zotero-status"),
+    settingsProfileRow: byId("settings-zotero-profile-row"),
+    settingsProfile: byId("settings-zotero-profile"),
+    settingsEnable: byId("settings-zotero-enable"),
     settingsBadge: byId("settings-zotero-badge"),
     settingsBridge: byId("settings-zotero-bridge"),
     settingsOpenDir: byId("settings-zotero-open-dir"),
@@ -348,7 +353,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     if (!list.length) {
       els.libList.innerHTML = `<div class="z-empty">
         <p>${state.items.length ? "当前分类下没有匹配的文献" : "暂无可读的 Zotero PDF 文献"}</p>
-        <span>在 Zotero 中右键论文选择「在 PDF Translator 中对照阅读」，或按 ⌥⌘T 即可一键打开。</span>
+        <span>在 Zotero 中右键论文选择「在 PDF Translator 中对照阅读」，或按 ${zoteroShortcut} 即可一键打开。</span>
       </div>`;
       return;
     }
@@ -1362,10 +1367,32 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     els.libFilterAll.classList.remove("active");
     renderLibrary();
   });
+  let selectedProfile = null;
+  let configuringPlugin = false;
+  const selectedProfileBody = () => selectedProfile ? { profile: selectedProfile } : undefined;
+  if (onWindows) {
+    byId("settings-zotero-shortcut").textContent = "在 Zotero 中右键论文或按 Ctrl+Alt+T 打开中英对照";
+    byId("settings-zotero-notice").textContent = "安装到当前 Zotero 配置。若 Zotero 正在运行，安装时会请求关闭并重新打开它。";
+    byId("zotero-search-toggle").title = "中英双向搜索 (Ctrl+F)";
+  }
+
   async function refreshPluginStatus() {
     try {
-      const st = await zApi("/api/zotero/plugin-status");
-      const ready = Boolean(st.plugin_installed && st.up_to_date);
+      const query = selectedProfile ? "?" + new URLSearchParams({ profile: selectedProfile }) : "";
+      const st = await zApi("/api/zotero/plugin-status" + query);
+      const windows = st.platform === "windows";
+      if (windows) {
+        const profiles = st.profiles || [];
+        els.settingsProfileRow.hidden = profiles.length < 2;
+        els.settingsProfile.replaceChildren(...profiles.map(({ name, path }) => new Option(name, path)));
+        els.settingsProfile.value = st.selected_profile || "";
+      }
+      const ready = Boolean(st.plugin_installed && st.up_to_date && (!windows || st.plugin_enabled));
+      const awaitingEnable = windows && st.up_to_date && !st.plugin_enabled;
+      if (els.settingsEnable) els.settingsEnable.hidden = !awaitingEnable;
+      const pendingMessage = st.zotero_running
+        ? "已放入插件。请在 Zotero 的「工具 → 插件」查看启用状态。"
+        : "插件已安装。打开 Zotero 后可确认启用状态。";
       if (els.quickSetup) {
         els.quickSetup.textContent = ready ? "● 已接入" : "一键接入";
         els.quickSetup.className = ready ? "z-connected-pill" : "primary z-sm";
@@ -1377,13 +1404,15 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
         els.pluginBanner.hidden = ready;
         if (!ready) {
           els.pluginBannerText.textContent = !st.zotero_installed
-            ? "未检测到 Zotero.app，安装 Zotero 后即可一键接入。"
+            ? "未检测到 Zotero，安装后即可一键接入。"
+            : awaitingEnable ? pendingMessage
             : st.plugin_installed
               ? "检测到 Zotero 桥接插件有新版本，点击即可一键更新并唤起 Zotero。"
               : "尚未将 PDF Translator 接入 Zotero，点击一键自动配置（无需先打开 Zotero）。";
-          els.bannerInstall.disabled = !st.zotero_installed;
+          els.bannerInstall.disabled = configuringPlugin || !st.zotero_installed;
         }
       }
+      if (els.quickSetup) els.quickSetup.disabled = configuringPlugin || !st.zotero_installed;
       if (els.settingsBridge) {
         els.settingsBridge.textContent = st.bridge_url || "未启动";
       }
@@ -1395,7 +1424,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
           els.settingsBadge.textContent = "● 已接入";
           els.settingsBadge.className = "zset-badge ok";
         } else if (st.plugin_installed) {
-          els.settingsBadge.textContent = "● 可更新";
+          els.settingsBadge.textContent = awaitingEnable ? "○ 待确认" : "● 可更新";
           els.settingsBadge.className = "zset-badge warn";
         } else {
           els.settingsBadge.textContent = "○ 未接入";
@@ -1404,17 +1433,17 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       }
       if (els.settingsStatus) {
         if (!st.zotero_installed) {
-          els.settingsStatus.textContent = "未在本机检测到 Zotero.app";
+          els.settingsStatus.textContent = "未在本机检测到 Zotero";
         } else if (ready) {
-          els.settingsStatus.textContent = `已接入 ${st.profile_count} 个 Zotero 配置 · ${st.zotero_running ? "Zotero 运行中" : "Zotero 未打开"}`;
+          els.settingsStatus.textContent = `已接入 ${windows ? 1 : st.profile_count} 个 Zotero 配置 · ${st.zotero_running ? "Zotero 运行中" : "Zotero 未打开"}`;
         } else if (st.plugin_installed) {
-          els.settingsStatus.textContent = "检测到旧版桥接插件，建议一键更新";
+          els.settingsStatus.textContent = awaitingEnable ? pendingMessage : "检测到旧版桥接插件，建议一键更新";
         } else {
           els.settingsStatus.textContent = "尚未安装桥接插件，点击下方按钮一键完成";
         }
       }
       if (els.settingsInstall) {
-        els.settingsInstall.disabled = !st.zotero_installed;
+        els.settingsInstall.disabled = configuringPlugin || !st.zotero_installed;
         els.settingsInstall.textContent = ready ? "重新配置并唤起 Zotero" : "一键配置并唤起 Zotero";
       }
       if (els.settingsUninstall) {
@@ -1423,22 +1452,34 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
     } catch {}
   }
 
+  els.settingsProfile?.addEventListener("change", () => {
+    selectedProfile = els.settingsProfile.value || null;
+    refreshPluginStatus();
+  });
+  if (onWindows) window.addEventListener("focus", refreshPluginStatus);
+
   async function runOneClickInstall() {
+    if (configuringPlugin) return;
+    configuringPlugin = true;
     const btns = [els.quickSetup, els.bannerInstall, els.settingsInstall].filter(Boolean);
     for (const b of btns) b.disabled = true;
     if (els.settingsStatus) els.settingsStatus.textContent = "正在配置 Zotero 插件并唤起 Zotero…";
     toast("正在一键配置并唤起 Zotero…");
     try {
-      await zApi("/api/zotero/plugin-install", { method: "POST" });
-      toast("已成功配置 Zotero 插件并自动唤起 Zotero");
-      await refreshPluginStatus();
+      const installed = await zApi("/api/zotero/plugin-install", { method: "POST", json: selectedProfileBody() });
+      toast(installed.status?.platform === "windows" && !installed.status.plugin_enabled
+        ? "已放入插件，请在 Zotero 中确认已启用"
+        : "已配置 Zotero 插件并唤起 Zotero");
       await refreshLibrary();
     } catch (e) {
       if (els.settingsStatus) els.settingsStatus.textContent = `配置失败：${e.message}`;
       toast(`配置失败：${e.message}`);
+      return;
     } finally {
+      configuringPlugin = false;
       for (const b of btns) b.disabled = false;
     }
+    await refreshPluginStatus();
   }
 
   function runUninstall() {
@@ -1446,7 +1487,7 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       "卸载插件",
       "确定从 Zotero 中卸载 PDF Translator 桥接插件吗？已翻译的文件会保留。",
       async () => {
-        await zApi("/api/zotero/plugin-uninstall", { method: "POST" });
+        await zApi("/api/zotero/plugin-uninstall", { method: "POST", json: selectedProfileBody() });
         await refreshPluginStatus();
         els.settingsStatus.textContent = "已卸载 Zotero 桥接插件";
       },

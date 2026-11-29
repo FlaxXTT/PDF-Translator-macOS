@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,10 +21,14 @@ use tower_http::services::ServeFile;
 use crate::translate::{Service, Translator};
 use crate::workbench::{ApiError, Options, Workbench};
 
+#[cfg(windows)]
+#[path = "zotero_windows.rs"]
+mod windows;
+
 const SCHEMA: u32 = 1;
 const PLUGIN_ID: &str = "pdf-translator@hermeneuein.app";
 const PLUGIN_XPI_NAME: &str = "pdf-translator@hermeneuein.app.xpi";
-const BUNDLED_XPI: &[u8] = include_bytes!("../dist/pdf-translator-zotero.xpi");
+pub(crate) const BUNDLED_XPI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pdf-translator-zotero.xpi"));
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ZoteroItemInfo {
@@ -375,17 +380,19 @@ impl ZoteroManager {
             state.known_items.insert(item.lib_key.clone(), item.clone());
             return Some(item);
         }
-        // Check pending_zotero.json written by the Zotero bridge when app wasn't running
-        let pending_file = self.data_dir.join("pending_zotero.json");
-        if pending_file.is_file() {
-            let item = fs::read(&pending_file)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<ZoteroItemInfo>(&b).ok());
-            let _ = fs::remove_file(&pending_file);
-            if let Some(item) = item {
-                state.known_items.insert(item.lib_key.clone(), item.clone());
-                return Some(item);
-            }
+        #[cfg(target_os = "macos")]
+        let item = {
+            let path = self.data_dir.join("pending_zotero.json");
+            let request = fs::read(&path).ok()
+                .and_then(|bytes| serde_json::from_slice::<ZoteroItemInfo>(&bytes).ok());
+            let _ = fs::remove_file(path);
+            request
+        };
+        #[cfg(windows)]
+        let item = windows::take_request(&self.data_dir);
+        if let Some(item) = item {
+            state.known_items.insert(item.lib_key.clone(), item.clone());
+            return Some(item);
         }
         None
     }
@@ -408,7 +415,7 @@ impl ZoteroManager {
             return Some(item);
         }
         // Check Zotero library scan
-        if let Some((_, items, _)) = scan_zotero_library() {
+        if let Some((_, items, _)) = scan_zotero_library(&self.data_dir) {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             for it in &items {
                 st.known_items.insert(it.lib_key.clone(), it.clone());
@@ -464,6 +471,7 @@ fn slug(text: &str, max: usize) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn file_md5(path: &Path) -> Option<String> {
     let out = Command::new("/sbin/md5").arg("-q").arg(path).output().ok()?;
     if !out.status.success() {
@@ -471,6 +479,14 @@ fn file_md5(path: &Path) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (!s.is_empty()).then_some(s)
+}
+
+#[cfg(windows)]
+fn file_md5(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hash = md5::Context::new();
+    std::io::copy(&mut file, &mut hash).ok()?;
+    Some(format!("{:x}", hash.finalize()))
 }
 
 fn translatable(p: &ZoteroParagraph, skip_refs: bool) -> bool {
@@ -537,6 +553,7 @@ fn entry_from_doc(doc: &ZoteroDoc, folder: String) -> IndexEntry {
 
 /* ─────────────────────────── Read-Only Zotero Library Discovery ─────────────────────────── */
 
+#[cfg(target_os = "macos")]
 fn detect_zotero_data_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let profiles_dir = home.join("Library/Application Support/Zotero/Profiles");
@@ -585,12 +602,31 @@ struct SqliteColRow {
     parent_id: Option<i64>,
 }
 
-fn scan_zotero_library() -> Option<(PathBuf, Vec<ZoteroItemInfo>, Vec<ZoteroCollection>)> {
-    let data_dir = detect_zotero_data_dir()?;
+#[cfg(windows)]
+fn sqlite_rows<T>(
+    tx: &rusqlite::Transaction<'_>, sql: &str, read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    tx.prepare(sql)?.query_map([], read)?.collect()
+}
+
+fn scan_zotero_library(_app_data: &Path) -> Option<(PathBuf, Vec<ZoteroItemInfo>, Vec<ZoteroCollection>)> {
+    #[cfg(target_os = "macos")]
+    let (data_dir, linked_base): (PathBuf, Option<PathBuf>) = (detect_zotero_data_dir()?, None);
+    #[cfg(windows)]
+    let (data_dir, linked_base) = windows::library_dirs(_app_data)?;
     let db = data_dir.join("zotero.sqlite");
     if !db.is_file() {
         return None;
     }
+    #[cfg(windows)]
+    let mut connection = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    #[cfg(windows)]
+    connection.busy_timeout(std::time::Duration::from_millis(400)).ok()?;
+    #[cfg(windows)]
+    let snapshot = connection.transaction().ok()?;
+
+    #[cfg(target_os = "macos")]
+    let (_tmp, tmp_db) = {
     // Copy sqlite + wal/shm to a temporary directory so we never lock Zotero's live DB.
     let tmp = tempfile::Builder::new().prefix("zotero-ro-").tempdir().ok()?;
     let tmp_db = tmp.path().join("zotero.sqlite");
@@ -602,6 +638,9 @@ fn scan_zotero_library() -> Option<(PathBuf, Vec<ZoteroItemInfo>, Vec<ZoteroColl
         }
     }
 
+    (tmp, tmp_db)
+    };
+
     // 1. Read Zotero collections (folders)
     let col_sql = r#"
 SELECT c.collectionID AS collection_id, c.collectionName AS name, c.parentCollectionID AS parent_id
@@ -610,6 +649,7 @@ LEFT JOIN deletedCollections dc ON dc.collectionID = c.collectionID
 WHERE dc.collectionID IS NULL
 ORDER BY c.collectionName COLLATE NOCASE;
 "#;
+    #[cfg(target_os = "macos")]
     let col_rows: Vec<SqliteColRow> = Command::new("/usr/bin/sqlite3")
         .args(["-readonly", "-json"])
         .arg(&tmp_db)
@@ -619,6 +659,11 @@ ORDER BY c.collectionName COLLATE NOCASE;
         .filter(|o| o.status.success())
         .and_then(|o| serde_json::from_slice(&o.stdout).ok())
         .unwrap_or_default();
+
+    #[cfg(windows)]
+    let col_rows = sqlite_rows(&snapshot, col_sql, |row| Ok(SqliteColRow {
+        collection_id: row.get("collection_id")?, name: row.get("name")?, parent_id: row.get("parent_id")?,
+    })).unwrap_or_default();
 
     let col_map: HashMap<i64, (String, Option<i64>)> = col_rows
         .iter()
@@ -680,6 +725,8 @@ ORDER BY att.dateModified DESC
 LIMIT 500;
 "#;
 
+    #[cfg(target_os = "macos")]
+    let rows: Vec<SqliteRow> = {
     let out = Command::new("/usr/bin/sqlite3")
         .arg("-readonly")
         .arg("-json")
@@ -690,7 +737,17 @@ LIMIT 500;
     if !out.status.success() {
         return Some((data_dir, Vec::new(), Vec::new()));
     }
-    let rows: Vec<SqliteRow> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+    };
+    #[cfg(windows)]
+    let rows = sqlite_rows(&snapshot, sql, |row| Ok(SqliteRow {
+        item_key: row.get("item_key")?, parent_key: row.get("parent_key")?, title: row.get("title")?,
+        creators: row.get("creators")?, date: row.get("date")?, journal: row.get("journal")?,
+        raw_path: row.get("raw_path")?, library_type: row.get("library_type")?,
+        group_id: row.get("group_id")?, collection_ids: row.get("collection_ids")?,
+    })).unwrap_or_default();
+    #[cfg(windows)]
+    drop(snapshot);
     let mut items = Vec::with_capacity(rows.len());
     let mut col_counts: HashMap<i64, usize> = HashMap::new();
 
@@ -698,6 +755,9 @@ LIMIT 500;
         let raw_path = row.raw_path.unwrap_or_default();
         let resolved = if let Some(name) = raw_path.strip_prefix("storage:") {
             data_dir.join("storage").join(&row.item_key).join(name)
+        } else if let Some(name) = raw_path.strip_prefix("attachments:") {
+            let Some(base) = &linked_base else { continue };
+            base.join(name)
         } else if !raw_path.is_empty() && Path::new(&raw_path).is_absolute() {
             PathBuf::from(&raw_path)
         } else {
@@ -861,7 +921,8 @@ pub(crate) async fn library_list(
     let index = app.zotero.load_index(&storage_dir);
     let pending = app.zotero.take_pending();
 
-    let scan = tokio::task::spawn_blocking(scan_zotero_library)
+    let data_dir = app.zotero.data_dir.clone();
+    let scan = tokio::task::spawn_blocking(move || scan_zotero_library(&data_dir))
         .await
         .ok()
         .flatten();
@@ -972,6 +1033,9 @@ pub(crate) async fn open_from_bridge(
     }
     app.zotero.set_pending(req.item.clone());
     if req.activate {
+        #[cfg(windows)]
+        crate::windows_shell::activate(std::process::id());
+        #[cfg(target_os = "macos")]
         let _ = Command::new("/usr/bin/osascript")
             .arg("-e")
             .arg("tell application \"PDF Translator\" to activate")
@@ -1500,10 +1564,15 @@ pub(crate) async fn reveal_folder(
     };
     tokio::task::spawn_blocking(move || {
         app.zotero.ensure_storage(&storage_dir).map_err(ApiError::bad)?;
+        #[cfg(windows)]
+        crate::windows_shell::open(target.as_os_str()).map_err(|e| ApiError::bad(format!("无法打开文件夹：{e}")))?;
+        #[cfg(target_os = "macos")]
+        {
         let output = Command::new("/usr/bin/open").arg(&target).output()
             .map_err(|_| ApiError::bad("无法启动 Finder。"))?;
         if !output.status.success() {
             return Err(ApiError::bad("Finder 无法打开该目录，请检查路径和访问权限。"));
+        }
         }
         Ok(())
     }).await.map_err(|_| ApiError::bad("打开文件夹的任务意外中断。"))??;
@@ -1802,6 +1871,9 @@ pub(crate) async fn export_markdown(
         .export_md_dir(&storage_dir)
         .join(format!("{prefix}{} · 双语对照.md", slug(&doc.source.title, 72)));
     fs::write(&out_path, lines.join("\n")).map_err(|_| ApiError::disk())?;
+    #[cfg(windows)]
+    crate::windows_shell::reveal(&out_path);
+    #[cfg(target_os = "macos")]
     let _ = Command::new("/usr/bin/open").arg("-R").arg(&out_path).spawn();
     Ok(Json(json!({ "path": out_path.to_string_lossy() })))
 }
@@ -1914,6 +1986,7 @@ fn decode_key(raw: &str) -> String {
 
 /* ─────────────────────────── One-Click Zotero Plugin Installer ─────────────────────────── */
 
+#[cfg(target_os = "macos")]
 fn find_zotero_app() -> Option<PathBuf> {
     let sys = PathBuf::from("/Applications/Zotero.app");
     if sys.exists() {
@@ -1927,6 +2000,7 @@ fn find_zotero_app() -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn find_zotero_profiles() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
@@ -1945,6 +2019,7 @@ fn find_zotero_profiles() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(target_os = "macos")]
 fn is_zotero_running() -> bool {
     Command::new("/usr/bin/pgrep")
         .args(["-x", "zotero"])
@@ -1952,6 +2027,7 @@ fn is_zotero_running() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+#[cfg(target_os = "macos")]
 fn plugin_status_snapshot(data_dir: &Path) -> Value {
     let app = find_zotero_app();
     let profiles = find_zotero_profiles();
@@ -1986,9 +2062,33 @@ fn plugin_status_snapshot(data_dir: &Path) -> Value {
     })
 }
 
-pub(crate) async fn plugin_status(State(app): State<Arc<Workbench>>) -> Json<Value> {
+pub(crate) async fn plugin_package() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-xpinstall"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=pdf-translator-zotero.xpi"),
+        ],
+        BUNDLED_XPI,
+    )
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct PluginProfile {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    profile: Option<String>,
+}
+
+pub(crate) async fn plugin_status(
+    State(app): State<Arc<Workbench>>,
+    axum::extract::Query(_query): axum::extract::Query<PluginProfile>,
+) -> Json<Value> {
     let data_dir = app.zotero.data_dir.clone();
-    let status = tokio::task::spawn_blocking(move || plugin_status_snapshot(&data_dir))
+    let status = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        return windows::plugin_status(&data_dir, _query.profile.as_deref());
+        #[cfg(target_os = "macos")]
+        return plugin_status_snapshot(&data_dir);
+    })
         .await
         .unwrap_or_else(|_| json!({ "zotero_installed": false, "plugin_installed": false }));
     Json(status)
@@ -1996,9 +2096,19 @@ pub(crate) async fn plugin_status(State(app): State<Arc<Workbench>>) -> Json<Val
 
 pub(crate) async fn plugin_install(
     State(app): State<Arc<Workbench>>,
+    body: Option<Json<PluginProfile>>,
 ) -> Result<Json<Value>, ApiError> {
+    configure_plugin(app, body, true).await
+}
+
+async fn configure_plugin(app: Arc<Workbench>, _body: Option<Json<PluginProfile>>, install: bool) -> Result<Json<Value>, ApiError> {
     let data_dir = app.zotero.data_dir.clone();
-    let result = tokio::task::spawn_blocking(move || install_plugin_blocking(&data_dir))
+    let result = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        return windows::configure_plugin(&data_dir, _body.as_ref().and_then(|b| b.profile.as_deref()), install);
+        #[cfg(target_os = "macos")]
+        return if install { install_plugin_blocking(&data_dir) } else { uninstall_plugin_blocking(&data_dir) };
+    })
         .await
         .map_err(|_| ApiError::bad("安装任务意外中断。"))?;
     match result {
@@ -2007,6 +2117,7 @@ pub(crate) async fn plugin_install(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn install_plugin_blocking(data_dir: &Path) -> Result<Value, String> {
     let app_path = find_zotero_app()
         .ok_or_else(|| "未在本机找到 Zotero.app，请先安装 Zotero 后再一键配置。".to_owned())?;
@@ -2079,9 +2190,13 @@ fn install_plugin_blocking(data_dir: &Path) -> Result<Value, String> {
 
 pub(crate) async fn plugin_uninstall(
     State(app): State<Arc<Workbench>>,
+    body: Option<Json<PluginProfile>>,
 ) -> Result<Json<Value>, ApiError> {
-    let data_dir = app.zotero.data_dir.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+    configure_plugin(app, body, false).await
+}
+
+#[cfg(target_os = "macos")]
+fn uninstall_plugin_blocking(data_dir: &Path) -> Result<Value, String> {
         let profiles = find_zotero_profiles();
         let was_running = is_zotero_running();
         if was_running {
@@ -2114,15 +2229,7 @@ pub(crate) async fn plugin_uninstall(
             }
         }
         removed?;
-        Ok(json!({ "ok": true, "status": plugin_status_snapshot(&data_dir) }))
-    })
-    .await
-    .map_err(|_| ApiError::bad("卸载任务意外中断。"))?;
-
-    match result {
-        Ok(v) => Ok(Json(v)),
-        Err(e) => Err(ApiError::bad(e)),
-    }
+        Ok(json!({ "ok": true, "status": plugin_status_snapshot(data_dir) }))
 }
 
 #[cfg(test)]

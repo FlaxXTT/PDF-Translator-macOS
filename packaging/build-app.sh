@@ -43,10 +43,6 @@ remaps="--remap-path-prefix=$project=/pdf-translator"
 remaps+="$separator--remap-path-prefix=$cargo_cache=/cargo"
 remaps+="$separator--remap-path-prefix=$CARGO_TARGET_DIR=/target"
 
-if [ -x "$project/zotero-plugin/build.sh" ]; then
-    "$project/zotero-plugin/build.sh"
-fi
-
 CARGO_ENCODED_RUSTFLAGS="$remaps" CARGO_PROFILE_RELEASE_STRIP=none MACOSX_DEPLOYMENT_TARGET=14.0 \
     cargo build --manifest-path "$project/Cargo.toml" --release --locked
 install -m 755 "$CARGO_TARGET_DIR/release/hermeneuein" "$app/Contents/MacOS/PDFMathTranslate"
@@ -86,4 +82,5 @@ codesign --verify --deep --strict --verbose=2 "$app"
 ditto -c -k --norsrc --keepParent "$app" "$scratch/$archive"
 mv "$scratch/$archive" "$destination/$archive"
 (cd "$destination" && shasum -a 256 "$archive" > "$archive.sha256")
+"$app/Contents/MacOS/PDFMathTranslate" --export-zotero-plugin "$destination/pdf-translator-zotero.xpi"
 printf '%s\n' "$destination/$archive"

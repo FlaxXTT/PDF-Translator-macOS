@@ -3174,3 +3174,19 @@ body[data-theme="dark"].has-pointer::before {
 
   body.has-pointer::before { opacity: 0 !important; }
 }
+
+:root[data-platform="windows"] {
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+.zset-profile-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.zset-profile-row select {
+  max-width: 100%;
+}

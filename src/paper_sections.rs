@@ -485,10 +485,79 @@ mod pdfkit {
     }
 }
 
-pub(super) fn inspect(path: &Path, mut check_cancel: impl FnMut() -> Result<(), String>) -> Result<Sections, String> {
+#[cfg(windows)]
+fn windows_pages(
+    path: &Path,
+    assets: &Path,
+    check_cancel: &mut impl FnMut() -> Result<(), String>,
+) -> Result<Vec<Page>, String> {
+    let document = crate::pdfium::Document::open(path, &assets.join("models/pdfium.dll"))?;
+    (0..document.page_count()).map(|index| {
+        check_cancel()?;
+        document.page(index, |page| {
+            let [left, bottom, right, top] = page.crop_box();
+            let rotation = page.rotation();
+            let [width, height] = match rotation {
+                1 | 3 => [top - bottom, right - left],
+                2 => [right - left, top - bottom],
+                _ => {
+                    let [_, _, right, top] = page.media_box();
+                    [right, top]
+                }
+            };
+            let mut lines = Vec::new();
+            let mut current: Option<Line> = None;
+            let finish = |current: &mut Option<Line>, lines: &mut Vec<Line>| {
+                if let Some(mut line) = current.take() {
+                    line.text = line.text.trim().to_owned();
+                    if !line.text.is_empty() {
+                        lines.push(line);
+                    }
+                }
+            };
+            page.chars(|ch, bounds| {
+                if matches!(ch, '\r' | '\n') {
+                    finish(&mut current, &mut lines);
+                    return;
+                }
+                if ch.is_whitespace() {
+                    if let Some(line) = &mut current {
+                        line.text.push(' ');
+                    }
+                    return;
+                }
+                let Some([l, b, r, t]) = bounds else { return };
+                let bounds = Rect::from(match rotation {
+                    1 => [b - bottom, right - r, t - bottom, right - l],
+                    2 => [right - r, top - t, right - l, top - b],
+                    3 => [top - t, l - left, top - b, r - left],
+                    _ => [l, b, r, t],
+                });
+                if current.as_ref().is_some_and(|line| {
+                    let font_height = (bounds.y1 - bounds.y0).max(line.bounds.y1 - line.bounds.y0);
+                    let coincident_baseline = (bounds.y0 - line.bounds.y0).abs() < font_height * 0.65;
+                    let same_column = bounds.x0 <= line.bounds.x1 + (font_height * 2.2).max(14.)
+                        && bounds.x1 >= line.bounds.x0 - 4.;
+                    !coincident_baseline || !same_column
+                }) {
+                    finish(&mut current, &mut lines);
+                }
+                let line = current.get_or_insert_with(|| Line { text: String::new(), bounds });
+                line.text.push(ch);
+                line.bounds = line.bounds.union(bounds);
+            });
+            finish(&mut current, &mut lines);
+            Ok(Page { width, height, lines })
+        })
+    }).collect()
+}
+
+pub(super) fn inspect(
+    path: &Path, _assets: &Path, mut check_cancel: impl FnMut() -> Result<(), String>,
+) -> Result<Sections, String> {
     check_cancel()?;
     #[cfg(target_os = "macos")]
     { Ok(locate(&pdfkit::read(path, &mut check_cancel)?)) }
-    #[cfg(not(target_os = "macos"))]
-    { let _ = path; Ok(Sections::default()) }
+    #[cfg(windows)]
+    { Ok(locate(&windows_pages(path, _assets, &mut check_cancel)?)) }
 }

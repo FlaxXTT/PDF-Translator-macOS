@@ -397,6 +397,7 @@ pub(crate) fn router(state: Arc<Workbench>, web: PathBuf, host: String) -> Route
             "/api/zotero/import-to-workspace/{key}",
             post(crate::zotero::send_to_workspace),
         )
+        .route("/api/zotero/plugin-package", get(crate::zotero::plugin_package))
         .route("/api/zotero/plugin-status", get(crate::zotero::plugin_status))
         .route("/api/zotero/plugin-install", post(crate::zotero::plugin_install))
         .route("/api/zotero/plugin-uninstall", post(crate::zotero::plugin_uninstall))
@@ -1235,6 +1236,7 @@ async fn file_response(
 #[cfg(test)]
 mod credential_tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -1252,6 +1254,7 @@ mod credential_tests {
         assert!(options.glossary);
         assert!(!fs::read_to_string(&settings).unwrap().contains("fixture-secret"));
         let credentials = data.path().join("service_credentials.json");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&credentials).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(profiles::key_for(&credentials, "GLM", "https://example.com/v1").unwrap().as_deref(),
             Some("fixture-secret"));
