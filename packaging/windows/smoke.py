@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from io import BytesIO
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -149,15 +150,18 @@ def run(app, xpi):
             upload = api(base, "/api/documents/upload", pdf.read_bytes(),
                          extra={"x-filename": quote(pdf.name), "Content-Type": "application/pdf"})
             assert upload["name"] == pdf.name
+            second = api(base, "/api/documents/upload", pdf.read_bytes(),
+                         extra={"x-filename": quote("第二篇 论文.pdf"), "Content-Type": "application/pdf"})
             options = {**state["settings"], "to": "fr", "glossary": False, "alternate": True}
-            api(base, "/api/jobs", {"document_ids": [upload["id"]], "options": options})
+            api(base, "/api/jobs", {"document_ids": [upload["id"], second["id"]], "options": options})
             state = eventually(lambda: api(base, "/api/state"),
                                lambda state: state["job"]["status"] not in {"translating", "cancelling"}, 150)
             assert state["job"]["status"] == "completed", state["job"]
             assert Provider.requests > 0, "Translation never reached the simulated provider"
             for kind in ("mono", "dual"):
                 assert api(base, f"/api/files/{upload['id']}/{kind}", raw=True).startswith(b"%PDF-")
-            assert api(base, "/api/archives/dual", raw=True).startswith(b"PK")
+            with ZipFile(BytesIO(api(base, "/api/archives/dual", raw=True))) as archive:
+                assert len(archive.namelist()) == 2, archive.namelist()
             server.terminate()
             server.wait(10)
             (data / "bridge.json").unlink(missing_ok=True)
