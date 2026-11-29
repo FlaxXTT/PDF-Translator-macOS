@@ -2,8 +2,10 @@
 <p align="center">Translate PDFs and read them side by side.</p>
 
 <p align="center">
-  <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/latest"><img alt="Download for macOS" src="docs/media/download-macos.svg"></a>
-  <br><sub>Apple silicon · macOS 14+</sub>
+  <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-macos.28/PDF-Translator-2.10.2-build28-macos-arm64.zip"><img alt="Download for macOS" src="docs/media/download-macos.svg"></a>
+  &nbsp;
+  <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-windows.28/PDF-Translator-2.10.2-build28-windows-x64-setup.exe"><img alt="Download the Windows x64 preview" src="docs/media/download-windows.svg"></a>
+  <br><sub>Apple silicon · macOS 14+ &nbsp; | &nbsp; Windows 11 x64 · Preview</sub>
 </p>
 
 <p align="center"><img src="docs/media/reader-cover.webp" alt="PDF Translator showing an English research PDF beside its Chinese translation" width="1160"></p>
