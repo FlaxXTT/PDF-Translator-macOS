@@ -20,7 +20,7 @@ jobs:
           if ($result.ExitCode -ne 0) { throw "Setup exited with $($result.ExitCode)" }
       - name: Exercise WebView2 and native dialogs
         run: |
-          python -m pip install playwright==1.55.0
+          python -m pip install playwright==1.55.0 pywinauto==0.6.9
           python packaging/windows/ui_tests.py "$env:LOCALAPPDATA/Programs/PDF Translator/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -67,7 +67,7 @@ jobs:
           New-Item -ItemType Directory -Path "$app/Resources" | Out-Null
           Copy-Item -Recurse web "$app/Resources"
           Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
-          python -m pip install playwright==1.55.0
+          python -m pip install playwright==1.55.0 pywinauto==0.6.9
           python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review" --regression
       - name: Verify the plugin in Zotero 10
         if: always()

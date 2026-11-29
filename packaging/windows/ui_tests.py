@@ -257,6 +257,41 @@ def reader_regressions(page, base, pdf, item):
     wait_reader(page, second["title"])
 
 
+def native_export_report(app, env, pdf, output, regression):
+    from pywinauto import Desktop
+    from zotero_ui_test import visible_control
+
+    with running(app, env, native=True) as (pid, base):
+        item = seed(base, pdf, "EXPORT01", "Native export fixture")
+        api(base, "/api/zotero/open", item)
+        more = eventually(lambda: visible_control(pid, "更多 ▾", "Button"), seconds=20)
+        more.click_input()
+        glossary = eventually(lambda: visible_control(pid, "术语表", "Button"), seconds=10)
+        glossary.click_input()
+        link = eventually(lambda: visible_control(pid, "导出术语表", "Hyperlink"), seconds=10)
+        link.click_input()
+        try:
+            hwnd = eventually(lambda: native_dialog(pid), seconds=4)
+        except AssertionError:
+            assert not regression, "The Windows app did not show a Save As dialog"
+            return False
+        window = Desktop(backend="uia").window(handle=hwnd)
+        window.capture_as_image().save(output / "save-dialog.png")
+        if not regression:
+            cancel_dialog(hwnd)
+            return True
+        target = (Path(env["HERMENEUEIN_DATA"]) / "fixture glossary.json").resolve()
+        edits = window.descendants(control_type="Edit")
+        assert edits, "The Windows Save As dialog has no file name control"
+        filename = next((edit for edit in edits if edit.element_info.automation_id == "1001"), edits[0])
+        filename.set_edit_text(str(target))
+        window.child_window(title="Save", control_type="Button").click_input()
+        eventually(target.is_file, seconds=12)
+        terms = json.loads(target.read_text(encoding="utf-8"))
+        assert "water temperature" in json.dumps(terms), terms
+        return True
+
+
 class NativeDebugUnavailable(Exception):
     pass
 
@@ -286,25 +321,13 @@ def run(app, output, native, regression):
             item = seed(base, pdf, "FIXTURE01", "Synthetic paper")
             report = reader_report(page, base, item, output, regression)
             report["engine"] = engine
-            if engine == "WebView2":
-                page.locator("#zotero-more-btn").click()
-                page.locator("#zotero-glossary-toggle").click()
-                export = page.locator("#zotero-glossary-export")
-                export.wait_for()
-                export.click(no_wait_after=True)
-                try:
-                    dialog = eventually(lambda: native_dialog(pid), seconds=4)
-                except AssertionError:
-                    dialog = None
-                report["native_save_dialog"] = bool(dialog)
-                if dialog:
-                    cancel_dialog(dialog)
-                page.keyboard.press("Escape")
             if regression:
                 reader_regressions(page, base, pdf, item)
                 report["reader_preferences_saved"] = True
                 report["latest_handoff_kept"] = True
-            print(json.dumps(report, ensure_ascii=False))
+        if os.name == "nt":
+            report["native_save_dialog"] = native_export_report(app, env, pdf, output, regression)
+        print(json.dumps(report, ensure_ascii=False))
         if regression:
             # A fresh loopback port proves the state came from app data rather than browser storage.
             with running(app, env, native=False) as (_, restarted):

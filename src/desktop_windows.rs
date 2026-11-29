@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    monitor::MonitorHandle,
     platform::{
         run_return::EventLoopExtRunReturn,
-        windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+        windows::{
+            IconExtWindows, MonitorHandleExtWindows, WindowBuilderExtWindows, WindowExtWindows,
+        },
     },
     window::{Icon, WindowBuilder},
 };
@@ -28,7 +31,11 @@ use webview2_com::{
     take_pwstr,
 };
 use windows_core::{HSTRING, Interface, PWSTR};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
+    UI::{HiDpi::AdjustWindowRectExForDpi, WindowsAndMessaging::WS_OVERLAPPEDWINDOW},
+};
 use wry::{
     NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
@@ -180,6 +187,57 @@ fn prompt_for_downloads(
     Ok(pending)
 }
 
+fn place_window(builder: WindowBuilder, monitor: Option<MonitorHandle>) -> WindowBuilder {
+    let initial = LogicalSize::new(980., 638.);
+    let minimum = LogicalSize::new(920., 620.);
+    let builder = builder
+        .with_inner_size(initial)
+        .with_min_inner_size(minimum);
+    let Some(monitor) = monitor else {
+        return builder;
+    };
+    let scale = monitor.scale_factor();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut frame = RECT::default();
+    unsafe {
+        if GetMonitorInfoW(monitor.hmonitor() as _, &mut info) == 0
+            || AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                (scale * 96.).round() as u32,
+            ) == 0
+        {
+            return builder;
+        }
+    }
+    let area = info.rcWork;
+    let (area_width, area_height) = (area.right - area.left, area.bottom - area.top);
+    let (frame_width, frame_height) = (frame.right - frame.left, frame.bottom - frame.top);
+    let available_width = f64::from((area_width - frame_width).max(1)) / scale;
+    let available_height = f64::from((area_height - frame_height).max(1)) / scale;
+    let fit = |size: LogicalSize<f64>| {
+        LogicalSize::new(
+            size.width.min(available_width),
+            size.height.min(available_height),
+        )
+    };
+    let inner = fit(initial);
+    let outer_width = (inner.width * scale).round() as i32 + frame_width;
+    let outer_height = (inner.height * scale).round() as i32 + frame_height;
+    builder
+        .with_inner_size(inner)
+        .with_min_inner_size(fit(minimum))
+        .with_position(PhysicalPosition::new(
+            area.left + (area_width - outer_width) / 2,
+            area.top + (area_height - outer_height) / 2,
+        ))
+}
+
 pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
     let Some(_lock) = wait_for_instance(paths)? else {
         return Ok(());
@@ -189,15 +247,13 @@ pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
     let navigation_origin = origin.clone();
     let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
     let icon = Icon::from_resource(1, None).ok();
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title(APP_NAME)
         .with_window_icon(icon.clone())
         .with_taskbar_icon(icon)
-        .with_inner_size(LogicalSize::new(980., 638.))
-        .with_min_inner_size(LogicalSize::new(760., 510.))
         .with_drag_and_drop(false) // Edge handles HTML file drops.
-        .with_visible(false)
-        .build(&event_loop)?;
+        .with_visible(false);
+    let window = place_window(builder, event_loop.primary_monitor()).build(&event_loop)?;
     let mut context = WebContext::new(Some(paths.data.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(&origin)

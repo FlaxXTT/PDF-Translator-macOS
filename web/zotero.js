@@ -1425,6 +1425,10 @@ export function initZoteroModule({ onSwitchToZoteroTab, onOpenInWorkspace }) {
       const windows = st.platform === "windows";
       if (windows) {
         const profiles = st.profiles || [];
+        if (selectedProfile && !profiles.some(({ path }) => path === selectedProfile)) {
+          selectedProfile = null;
+          return refreshPluginStatus();
+        }
         els.settingsProfileRow.hidden = profiles.length < 2;
         const current = [...els.settingsProfile.options];
         if (profiles.length !== current.length || profiles.some(({ name, path }, i) =>
