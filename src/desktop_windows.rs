@@ -9,8 +9,8 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
-    platform::{run_return::EventLoopExtRunReturn, windows::WindowBuilderExtWindows},
-    window::WindowBuilder,
+    platform::{run_return::EventLoopExtRunReturn, windows::{IconExtWindows, WindowBuilderExtWindows}},
+    window::{Icon, WindowBuilder},
 };
 use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
@@ -66,8 +66,11 @@ pub(crate) fn run(paths: &RuntimePaths) -> Result<(), Box<dyn Error>> {
     let origin = format!("{}/", backend.url());
     let navigation_origin = origin.clone();
     let mut event_loop = EventLoop::new();
+    let icon = Icon::from_resource(1, None).ok();
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
+        .with_window_icon(icon.clone())
+        .with_taskbar_icon(icon)
         .with_inner_size(LogicalSize::new(1200., 800.))
         .with_min_inner_size(LogicalSize::new(900., 600.))
         .with_drag_and_drop(false) // Edge handles HTML file drops.

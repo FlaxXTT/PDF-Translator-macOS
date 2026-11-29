@@ -128,7 +128,7 @@
 		windowsExecutable() {
 			const exe = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
 			exe.initWithPath(PathUtils.join(this.localAppData(), "Programs", "PDF Translator", "PDF Translator.exe"));
-			if (!exe.isFile()) throw new Error("找不到 PDF Translator。请先为当前 Windows 用户运行安装程序。");
+			if (!exe.exists() || !exe.isFile()) throw new Error("找不到 PDF Translator。请先为当前 Windows 用户运行安装程序。");
 			return exe;
 		}
 
@@ -254,7 +254,14 @@
 			if (tools) {
 				const mi = doc.createXULElement("menuitem");
 				mi.setAttribute("label", "打开 PDF Translator");
-				mi.addEventListener("command", () => this.launchApp());
+				mi.addEventListener("command", () => {
+					try {
+						this.launchApp();
+					}
+					catch (error) {
+						Services.prompt.alert(win, "PDF Translator", error.message || String(error));
+					}
+				});
 				tools.append(mi);
 				state.nodes.push(mi);
 			}
@@ -291,7 +298,7 @@
 				if (reader.type && reader.type !== "pdf") return;
 				const btn = doc.createElement("button");
 				btn.className = "toolbar-button pdftranslator-button";
-				btn.title = "在 PDF Translator 中对照阅读（⌥⌘T）";
+				btn.title = Zotero.isWin ? "在 PDF Translator 中对照阅读（Ctrl+Alt+T）" : "在 PDF Translator 中对照阅读（⌥⌘T）";
 				btn.setAttribute("aria-label", "PDF Translator");
 				btn.tabIndex = -1;
 				const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");

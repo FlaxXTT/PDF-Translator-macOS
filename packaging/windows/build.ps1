@@ -109,7 +109,7 @@ try {
         throw 'The Evergreen WebView2 bootstrapper did not pass signature validation.'
     }
 
-    cargo build --locked --release --target x86_64-pc-windows-msvc
+    & (Join-Path $PSScriptRoot "cargo.ps1") build -Release
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $project 'target' }
     $app = Join-Path $stage 'PDF Translator.exe'
     Copy-Item (Join-Path $target 'x86_64-pc-windows-msvc/release/hermeneuein.exe') $app

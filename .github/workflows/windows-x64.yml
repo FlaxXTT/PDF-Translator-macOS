@@ -32,7 +32,7 @@ jobs:
           node --check zotero-plugin/bootstrap.js
           node --check zotero-plugin/content/core.js
       - name: Run Rust tests
-        run: cargo test --locked --target x86_64-pc-windows-msvc
+        run: ./packaging/windows/cargo.ps1 test
       - name: Package Windows and XPI
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
