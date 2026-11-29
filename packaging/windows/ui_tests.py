@@ -234,7 +234,11 @@ def reader_regressions(page, base, pdf, item):
     page.locator("#zotero-term-toggle").click()
     page.locator("#zotero-more-btn").click()
     page.set_viewport_size({"width": 920, "height": 620})
-    page.locator("#zotero-pane-left").evaluate("(pane) => pane.scrollTop = 100")
+    page.wait_for_function("""() => {
+        const pane = document.querySelector("#zotero-pane-left");
+        return Math.abs(pane.clientWidth - pane.querySelector(".z-pdf-page").offsetWidth) <= 1;
+    }""")
+    page.locator("#zotero-pane-left").evaluate('(pane) => pane.scrollTo({ top: 100, behavior: "instant" })')
     def layout_saved():
         layout = api(base, "/api/zotero/reader-layout")
         return (
@@ -339,6 +343,11 @@ def run(app, output, native, regression):
                 assert layout["font_size"] == 17.5 and layout["serif"] and not layout["show_terms"]
                 assert any(pos["lib_key"] == item["lib_key"] and pos["left"] > 0
                            for pos in layout["reading_positions"])
+                with sync_playwright() as pw, browser_page(pw, restarted, port, native=False) as (page, _):
+                    api(restarted, "/api/zotero/open", item)
+                    wait_reader(page, item["title"])
+                    page.wait_for_function('() => document.querySelector("#zotero-pane-left").scrollTop > 0')
+                    assert page.locator("#zotero-zh-stream").evaluate('(stream) => stream.classList.contains("serif")')
 
 
 
