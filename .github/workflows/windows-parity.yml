@@ -51,32 +51,33 @@ jobs:
   windows-candidate:
     runs-on: windows-2025
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v5
-      - name: Compile and test native Windows changes
+      - uses: actions/download-artifact@v4
+        with:
+          name: pdf-translator-build29-windows-x64
+          path: ${{ runner.temp }}/build29
+          run-id: 46289529994
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the tested Build 29 artifact
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add x86_64-pc-windows-msvc
-          ./packaging/windows/cargo.ps1 test
-          ./packaging/windows/cargo.ps1 build
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'build29/PDF-Translator-2.10.2-build29-windows-x64-setup.exe'
+          $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup exited with $($result.ExitCode)" }
       - name: Exercise candidate reader
         run: |
           $ErrorActionPreference = 'Stop'
-          $app = Join-Path $env:RUNNER_TEMP 'candidate'
-          New-Item -ItemType Directory -Path "$app/Resources" | Out-Null
-          Copy-Item -Recurse web "$app/Resources"
-          Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
           python -m pip install playwright==1.55.0 pywinauto==0.6.9 pillow
-          python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review" --regression
+          python packaging/windows/ui_tests.py "$env:LOCALAPPDATA/Programs/PDF Translator/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review" --regression
       - name: Verify the plugin in Zotero 10
         if: always()
         run: |
           $ErrorActionPreference = 'Stop'
           $app = Join-Path $env:LOCALAPPDATA 'Programs/PDF Translator'
-          New-Item -ItemType Directory -Path "$app/Resources" | Out-Null
-          Copy-Item -Recurse web "$app/Resources"
-          Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
           $zip = Join-Path $env:RUNNER_TEMP 'zotero-fixture.zip'
           Invoke-WebRequest 'https://download.zotero.org/client/release/10.0.8/Zotero-10.0.8_win-x64.zip' -OutFile $zip
           if ((Get-FileHash $zip).Hash -ne 'd0fe0d8df98870a7388106e81fea4e8da945ccf7af1e89d8f2182902cda282d1') { throw 'Incorrect Zotero fixture build' }

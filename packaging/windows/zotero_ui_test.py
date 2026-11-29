@@ -30,12 +30,12 @@ def visible_control(pid, title, control_type):
 
 
 def click_tools(pid, label):
+    window = eventually(zotero_window, seconds=12)
+    window.set_focus()
     tools = visible_control(pid, "Tools", "MenuItem")
     if tools:
         tools.click_input()
     else:
-        window = eventually(zotero_window, seconds=12)
-        window.set_focus()
         keyboard.send_keys("%t")
     entry = eventually(lambda: visible_control(pid, label, "MenuItem"), seconds=12)
     entry.click_input()
@@ -100,8 +100,9 @@ def test(zotero, app, output):
 
                 def enable_button():
                     for window in Desktop(backend="uia").windows(process=main.process_id()):
-                        for wrapper in window.descendants(title_re=r"(?i)^Enable\b"):
-                            if wrapper.is_visible():
+                        for wrapper in window.descendants():
+                            label = wrapper.window_text().casefold()
+                            if wrapper.is_visible() and (label == "enable" or label.startswith("enable ")):
                                 return wrapper
                     return None
 

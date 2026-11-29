@@ -59,7 +59,7 @@ def running(app, env, native):
             yield bridge["pid"], bridge["url"]
         finally:
             if 'bridge' in locals():
-                subprocess.run(["taskkill", "/PID", str(bridge["pid"]), "/T"], capture_output=True)
+                subprocess.run(["taskkill", "/F", "/PID", str(bridge["pid"]), "/T"], capture_output=True)
             subprocess.run(["schtasks", "/end", "/tn", task], capture_output=True)
             subprocess.run(["schtasks", "/delete", "/tn", task, "/f"], capture_output=True)
     else:
@@ -342,9 +342,6 @@ def run(app, output, native, regression):
                 reader_regressions(page, base, pdf, item)
                 report["reader_preferences_saved"] = True
                 report["latest_handoff_kept"] = True
-        if os.name == "nt":
-            report["native_save_dialog"] = native_export_report(app, env, pdf, output, regression)
-        print(json.dumps(report, ensure_ascii=False))
         if regression:
             # A fresh loopback port proves the state came from app data rather than browser storage.
             with running(app, env, native=False) as (_, restarted):
@@ -357,6 +354,9 @@ def run(app, output, native, regression):
                     wait_reader(page, item["title"])
                     page.wait_for_function('() => document.querySelector("#zotero-pane-left").scrollTop > 0')
                     assert page.locator("#zotero-zh-stream").evaluate('(stream) => stream.classList.contains("serif")')
+        if os.name == "nt":
+            report["native_save_dialog"] = native_export_report(app, env, pdf, output, regression)
+        print(json.dumps(report, ensure_ascii=False))
 
 
 
