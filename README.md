@@ -4,7 +4,7 @@
 <p align="center">
   <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-macos.28/PDF-Translator-2.10.2-build28-macos-arm64.zip"><img alt="Download for macOS" src="docs/media/download-macos.svg"></a>
   &nbsp;
-  <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-windows.28/PDF-Translator-2.10.2-build28-windows-x64-setup.exe"><img alt="Download the Windows x64 preview" src="docs/media/download-windows.svg"></a>
+  <a href="https://github.com/FlaxXTT/PDF-Translator-macOS/releases/download/v2.10.2-windows.29/PDF-Translator-2.10.2-build29-windows-x64-setup.exe"><img alt="Download the Windows x64 preview" src="docs/media/download-windows.svg"></a>
   <br><sub>Apple silicon · macOS 14+ &nbsp; | &nbsp; Windows 11 x64 · Preview</sub>
 </p>
 
