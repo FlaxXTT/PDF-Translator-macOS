@@ -189,7 +189,7 @@ def reader_report(page, base, item, output, regression):
     assert slider.input_value() == "33"
     slider.press("End")
     assert slider.input_value() == "70"
-    page.wait_for_function("async () => (await (await fetch('/api/zotero/reader-layout')).json()).translation_margin === 70")
+    eventually(lambda: api(base, "/api/zotero/reader-layout")["translation_margin"] == 70)
     slider.press("Escape")
     page.locator("#zotero-zoom-in").click()
     assert page.locator("#zotero-zoom-label").inner_text() != "100%"
@@ -203,7 +203,7 @@ def reader_report(page, base, item, output, regression):
     page.locator("#zotero-focus-meta").click()
     dock = page.locator("#zotero-focus-bar").get_attribute("data-dock")
     assert dock in ("left", "bottom", "right")
-    page.wait_for_function("async (dock) => (await (await fetch('/api/zotero/reader-layout')).json()).annotation_dock === dock", arg=dock)
+    eventually(lambda: api(base, "/api/zotero/reader-layout")["annotation_dock"] == dock)
     page.locator("#zotero-focus-clear").click()
     page.locator("#zotero-focus-bar").wait_for(state="hidden")
     page.locator("#zotero-mode-text").click()
@@ -235,11 +235,15 @@ def reader_regressions(page, base, pdf, item):
     page.locator("#zotero-more-btn").click()
     page.set_viewport_size({"width": 920, "height": 620})
     page.locator("#zotero-pane-left").evaluate("(pane) => pane.scrollTop = 100")
-    page.wait_for_function("""async (key) => {
-        const layout = await (await fetch("/api/zotero/reader-layout")).json();
-        return layout.font_size === 17.5 && layout.serif && !layout.show_terms
-            && layout.reading_positions.some((position) => position.lib_key === key && position.left > 0);
-    }""", arg=item["lib_key"])
+    def layout_saved():
+        layout = api(base, "/api/zotero/reader-layout")
+        return (
+            layout["font_size"] == 17.5 and layout["serif"] and not layout["show_terms"]
+            and any(position["lib_key"] == item["lib_key"] and position["left"] > 0
+                    for position in layout["reading_positions"])
+        )
+
+    eventually(layout_saved, seconds=10)
 
     held = []
     second = seed(base, pdf, "FIXTURE02", "Latest synthetic paper")
