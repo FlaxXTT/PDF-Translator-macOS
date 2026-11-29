@@ -7,7 +7,10 @@ use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM},
     System::{
-        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
     },
     UI::{
@@ -26,25 +29,42 @@ fn wide(value: &OsStr) -> Vec<u16> {
 
 pub(crate) fn show_error(text: &str) {
     unsafe {
-        MessageBoxW(null_mut(), wide(text.as_ref()).as_ptr(), wide(crate::APP_NAME.as_ref()).as_ptr(), MB_ICONERROR);
+        MessageBoxW(
+            null_mut(),
+            wide(text.as_ref()).as_ptr(),
+            wide(crate::APP_NAME.as_ref()).as_ptr(),
+            MB_ICONERROR,
+        );
     }
 }
 
 pub(crate) fn open(path: &OsStr) -> io::Result<()> {
     let result = unsafe {
-        ShellExecuteW(null_mut(), wide(OsStr::new("open")).as_ptr(), wide(path).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL)
+        ShellExecuteW(
+            null_mut(),
+            wide(OsStr::new("open")).as_ptr(),
+            wide(path).as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        )
     };
     if result as isize > 32 {
         Ok(())
     } else {
-        Err(io::Error::other(format!("Windows could not open this file or URL ({})", result as isize)))
+        Err(io::Error::other(format!(
+            "Windows could not open this file or URL ({})",
+            result as isize
+        )))
     }
 }
 
 pub(crate) fn reveal(path: &Path) {
     let mut argument = OsString::from("/select,");
     argument.push(path);
-    let _ = std::process::Command::new("explorer.exe").arg(argument).spawn();
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(argument)
+        .spawn();
 }
 
 pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
@@ -70,7 +90,11 @@ pub(crate) fn processes_named(name: &str) -> io::Result<Vec<u32>> {
         let mut result = Vec::new();
         let mut next = Process32FirstW(snapshot, &mut row);
         while next != 0 {
-            let len = row.szExeFile.iter().position(|&ch| ch == 0).unwrap_or(row.szExeFile.len());
+            let len = row
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(row.szExeFile.len());
             if String::from_utf16_lossy(&row.szExeFile[..len]).eq_ignore_ascii_case(name) {
                 result.push(row.th32ProcessID);
             }
@@ -105,9 +129,18 @@ pub(crate) fn close_windows(pid: u32) {
 }
 
 pub(crate) fn activate(pid: u32) -> bool {
-    let Some(hwnd) = visible_windows(pid).into_iter().next() else { return false };
+    let Some(hwnd) = visible_windows(pid).into_iter().next() else {
+        return false;
+    };
     unsafe {
-        ShowWindowAsync(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+        ShowWindowAsync(
+            hwnd,
+            if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         if SetForegroundWindow(hwnd) == 0 {
             FlashWindow(hwnd, 1);
         }

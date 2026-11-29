@@ -81,8 +81,8 @@ try {
         foreach ($dll in @('onnxruntime.dll', 'onnxruntime_providers_shared.dll')) {
             Copy-ZipEntry $zip "runtimes/win-x64/native/$dll" (Join-Path $resources "models/$dll")
         }
-        Copy-ZipEntry $zip 'LICENSE' (Join-Path $resources 'licenses/ONNX-Runtime-LICENSE')
-        Copy-ZipEntry $zip 'ThirdPartyNotices.txt' (Join-Path $resources 'licenses/ONNX-Runtime-ThirdPartyNotices.txt')
+        Copy-ZipEntry $zip 'LICENSE' (Join-Path $resources 'licenses/ONNX-Runtime-Windows/LICENSE')
+        Copy-ZipEntry $zip 'ThirdPartyNotices.txt' (Join-Path $resources 'licenses/ONNX-Runtime-Windows/ThirdPartyNotices.txt')
     } finally { $zip.Dispose() }
 
     $pdfium = Get-VerifiedArchive 'pdfium' 'pdfium.tgz'

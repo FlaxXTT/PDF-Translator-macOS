@@ -609,24 +609,9 @@ fn sqlite_rows<T>(
     tx.prepare(sql)?.query_map([], read)?.collect()
 }
 
-fn scan_zotero_library(_app_data: &Path) -> Option<(PathBuf, Vec<ZoteroItemInfo>, Vec<ZoteroCollection>)> {
-    #[cfg(target_os = "macos")]
-    let (data_dir, linked_base): (PathBuf, Option<PathBuf>) = (detect_zotero_data_dir()?, None);
-    #[cfg(windows)]
-    let (data_dir, linked_base) = windows::library_dirs(_app_data)?;
+#[cfg(target_os = "macos")]
+fn read_library(data_dir: &Path) -> Option<(Vec<SqliteColRow>, Vec<SqliteRow>)> {
     let db = data_dir.join("zotero.sqlite");
-    if !db.is_file() {
-        return None;
-    }
-    #[cfg(windows)]
-    let mut connection = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    #[cfg(windows)]
-    connection.busy_timeout(std::time::Duration::from_millis(400)).ok()?;
-    #[cfg(windows)]
-    let snapshot = connection.transaction().ok()?;
-
-    #[cfg(target_os = "macos")]
-    let (_tmp, tmp_db) = {
     // Copy sqlite + wal/shm to a temporary directory so we never lock Zotero's live DB.
     let tmp = tempfile::Builder::new().prefix("zotero-ro-").tempdir().ok()?;
     let tmp_db = tmp.path().join("zotero.sqlite");
@@ -638,18 +623,8 @@ fn scan_zotero_library(_app_data: &Path) -> Option<(PathBuf, Vec<ZoteroItemInfo>
         }
     }
 
-    (tmp, tmp_db)
-    };
-
     // 1. Read Zotero collections (folders)
-    let col_sql = r#"
-SELECT c.collectionID AS collection_id, c.collectionName AS name, c.parentCollectionID AS parent_id
-FROM collections c
-LEFT JOIN deletedCollections dc ON dc.collectionID = c.collectionID
-WHERE dc.collectionID IS NULL
-ORDER BY c.collectionName COLLATE NOCASE;
-"#;
-    #[cfg(target_os = "macos")]
+    let col_sql = include_str!("../zotero-plugin/content/library-collections.sql");
     let col_rows: Vec<SqliteColRow> = Command::new("/usr/bin/sqlite3")
         .args(["-readonly", "-json"])
         .arg(&tmp_db)
@@ -660,11 +635,63 @@ ORDER BY c.collectionName COLLATE NOCASE;
         .and_then(|o| serde_json::from_slice(&o.stdout).ok())
         .unwrap_or_default();
 
-    #[cfg(windows)]
+    // 2. Read PDF attachments along with their collection IDs
+    let sql = include_str!("../zotero-plugin/content/library-items.sql");
+
+    let out = Command::new("/usr/bin/sqlite3")
+        .arg("-readonly")
+        .arg("-json")
+        .arg(&tmp_db)
+        .arg(sql)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let rows = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    Some((col_rows, rows))
+}
+
+#[cfg(windows)]
+fn read_library(data_dir: &Path) -> Option<(Vec<SqliteColRow>, Vec<SqliteRow>)> {
+    let db = data_dir.join("zotero.sqlite");
+    let mut connection = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    connection.busy_timeout(std::time::Duration::from_millis(400)).ok()?;
+    let snapshot = connection.transaction().ok()?;
+
+    let col_sql = include_str!("../zotero-plugin/content/library-collections.sql");
     let col_rows = sqlite_rows(&snapshot, col_sql, |row| Ok(SqliteColRow {
         collection_id: row.get("collection_id")?, name: row.get("name")?, parent_id: row.get("parent_id")?,
-    })).unwrap_or_default();
+    })).ok()?;
 
+    // 2. Read PDF attachments along with their collection IDs
+    let sql = include_str!("../zotero-plugin/content/library-items.sql");
+
+    let rows = sqlite_rows(&snapshot, sql, |row| Ok(SqliteRow {
+        item_key: row.get("item_key")?, parent_key: row.get("parent_key")?, title: row.get("title")?,
+        creators: row.get("creators")?, date: row.get("date")?, journal: row.get("journal")?,
+        raw_path: row.get("raw_path")?, library_type: row.get("library_type")?,
+        group_id: row.get("group_id")?, collection_ids: row.get("collection_ids")?,
+    })).ok()?;
+    drop(snapshot);
+    Some((col_rows, rows))
+}
+
+fn scan_zotero_library(_app_data: &Path) -> Option<(PathBuf, Vec<ZoteroItemInfo>, Vec<ZoteroCollection>)> {
+    #[cfg(target_os = "macos")]
+    let (data_dir, linked_base, col_rows, rows) = {
+        let dir = detect_zotero_data_dir()?;
+        let (collections, items) = read_library(&dir)?;
+        (dir, None::<PathBuf>, collections, items)
+    };
+    #[cfg(windows)]
+    let (data_dir, linked_base, col_rows, rows) = if let Some(snapshot) = windows::live_library(_app_data) {
+        (snapshot.data_dir, snapshot.linked_base, snapshot.collections, snapshot.items)
+    } else {
+        let (dir, linked) = windows::library_dirs(_app_data)?;
+        let (collections, items) = read_library(&dir).unwrap_or_default();
+        (dir, linked, collections, items)
+    };
     let col_map: HashMap<i64, (String, Option<i64>)> = col_rows
         .iter()
         .map(|c| (c.collection_id, (c.name.clone(), c.parent_id)))
@@ -690,64 +717,6 @@ ORDER BY c.collectionName COLLATE NOCASE;
         parts.join(" / ")
     };
 
-    // 2. Read PDF attachments along with their collection IDs
-    let sql = r#"
-SELECT
-  att.key AS item_key,
-  parent.key AS parent_key,
-  COALESCE(
-    (SELECT v.value FROM itemData id JOIN fields f ON id.fieldID=f.fieldID JOIN itemDataValues v ON id.valueID=v.valueID WHERE id.itemID=COALESCE(parent.itemID, att.itemID) AND f.fieldName='title' LIMIT 1),
-    (SELECT v.value FROM itemData id JOIN fields f ON id.fieldID=f.fieldID JOIN itemDataValues v ON id.valueID=v.valueID WHERE id.itemID=att.itemID AND f.fieldName='title' LIMIT 1),
-    ia.path
-  ) AS title,
-  (SELECT group_concat(COALESCE(NULLIF(c.lastName,''), c.firstName), ', ')
-   FROM (SELECT ic.creatorID FROM itemCreators ic WHERE ic.itemID=COALESCE(parent.itemID, att.itemID) ORDER BY ic.orderIndex LIMIT 3) sub
-   JOIN creators c ON c.creatorID=sub.creatorID) AS creators,
-  (SELECT v.value FROM itemData id JOIN fields f ON id.fieldID=f.fieldID JOIN itemDataValues v ON id.valueID=v.valueID WHERE id.itemID=COALESCE(parent.itemID, att.itemID) AND f.fieldName='date' LIMIT 1) AS date,
-  (SELECT v.value FROM itemData id JOIN fields f ON id.fieldID=f.fieldID JOIN itemDataValues v ON id.valueID=v.valueID WHERE id.itemID=COALESCE(parent.itemID, att.itemID) AND f.fieldName='publicationTitle' LIMIT 1) AS journal,
-  ia.path AS raw_path,
-  lib.type AS library_type,
-  grp.groupID AS group_id,
-  (SELECT group_concat(ci.collectionID, ',')
-   FROM collectionItems ci
-   WHERE ci.itemID = COALESCE(parent.itemID, att.itemID) OR ci.itemID = att.itemID) AS collection_ids
-FROM itemAttachments ia
-JOIN items att ON att.itemID = ia.itemID
-JOIN libraries lib ON lib.libraryID = att.libraryID
-LEFT JOIN groups grp ON grp.libraryID = att.libraryID
-LEFT JOIN items parent ON parent.itemID = ia.parentItemID
-LEFT JOIN deletedItems da ON da.itemID = att.itemID
-LEFT JOIN deletedItems dp ON dp.itemID = parent.itemID
-WHERE ia.contentType = 'application/pdf'
-  AND da.itemID IS NULL
-  AND dp.itemID IS NULL
-ORDER BY att.dateModified DESC
-LIMIT 500;
-"#;
-
-    #[cfg(target_os = "macos")]
-    let rows: Vec<SqliteRow> = {
-    let out = Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg("-json")
-        .arg(&tmp_db)
-        .arg(sql)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return Some((data_dir, Vec::new(), Vec::new()));
-    }
-    serde_json::from_slice(&out.stdout).unwrap_or_default()
-    };
-    #[cfg(windows)]
-    let rows = sqlite_rows(&snapshot, sql, |row| Ok(SqliteRow {
-        item_key: row.get("item_key")?, parent_key: row.get("parent_key")?, title: row.get("title")?,
-        creators: row.get("creators")?, date: row.get("date")?, journal: row.get("journal")?,
-        raw_path: row.get("raw_path")?, library_type: row.get("library_type")?,
-        group_id: row.get("group_id")?, collection_ids: row.get("collection_ids")?,
-    })).unwrap_or_default();
-    #[cfg(windows)]
-    drop(snapshot);
     let mut items = Vec::with_capacity(rows.len());
     let mut col_counts: HashMap<i64, usize> = HashMap::new();
 

@@ -31,13 +31,55 @@
 						version,
 						profile: Services.dirsvc.get("ProfD", Ci.nsIFile).path,
 					}, { tmpPath: marker + ".tmp" });
+					this.libraryObserver = Zotero.Notifier.registerObserver({
+						notify: () => { this.queueLibraryRefresh(); },
+					}, ["item", "collection", "collection-item", "group"]);
+					this.queueLibraryRefresh();
 				}
 				catch (error) { Zotero.logError(error); }
 			}
 			Zotero.debug("[PDF Translator Bridge] ready");
 		}
 
+		queueLibraryRefresh() {
+			this.libraryDirty = true;
+			if (this.libraryRefreshing) return;
+			this.libraryRefreshing = true;
+			(async () => {
+				while (this.libraryDirty && this.libraryObserver) {
+					this.libraryDirty = false;
+					await Zotero.Promise.delay(500);
+					try {
+						const rows = async (name, columns) => {
+							const sql = await Zotero.File.getContentsFromURLAsync("chrome://pdftranslator/content/" + name);
+							return (await Zotero.DB.queryAsync(sql)).map((row) =>
+								Object.fromEntries(columns.map((key) => [key, row[key] ?? null])));
+						};
+						const collections = await rows("library-collections.sql", ["collection_id", "name", "parent_id"]);
+						const items = await rows("library-items.sql", ["item_key", "parent_key", "title", "creators",
+							"date", "journal", "raw_path", "library_type", "group_id", "collection_ids"]);
+						if (!this.libraryObserver) break;
+						const snapshot = PathUtils.join(this.appDataDir(), "zotero-library.json");
+						await IOUtils.writeJSON(snapshot, {
+							pid: Services.appinfo.processID,
+							data_dir: Zotero.DataDirectory.dir,
+							linked_base: Zotero.Prefs.get("baseAttachmentPath") || null,
+							collections,
+							items,
+						}, { tmpPath: snapshot + ".tmp" });
+					}
+					catch (error) {
+						Zotero.logError(error);
+					}
+				}
+			})().catch((error) => Zotero.logError(error)).finally(() => { this.libraryRefreshing = false; });
+		}
+
 		shutdown() {
+			if (this.libraryObserver) {
+				Zotero.Notifier.unregisterObserver(this.libraryObserver);
+				this.libraryObserver = null;
+			}
 			if (Zotero.isWin) {
 				const path = PathUtils.join(this.appDataDir(), "zotero-plugin.json");
 				IOUtils.readJSON(path).then((marker) => {
