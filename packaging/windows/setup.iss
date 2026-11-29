@@ -8,7 +8,7 @@
 [Setup]
 AppId={{4ED87B53-2A46-4FF8-83F7-8439D3A47787}
 AppName=PDF Translator
-AppVersion=2.10.2.28
+AppVersion=2.10.2.29
 AppVerName=PDF Translator 2.10.2 (Windows Preview)
 AppPublisher=PDF Translator
 AppPublisherURL=https://github.com/FlaxXTT/PDF-Translator-macOS
@@ -26,7 +26,7 @@ MinVersion=10.0.22000
 CloseApplications=yes
 RestartApplications=no
 OutputDir={#Output}
-OutputBaseFilename=PDF-Translator-2.10.2-build28-windows-x64-setup
+OutputBaseFilename=PDF-Translator-2.10.2-build29-windows-x64-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

@@ -118,7 +118,7 @@ try {
     if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $xpi)) { throw 'Could not export the embedded Zotero XPI.' }
 
     & $InnoSetup "/DStage=$stage" "/DOutput=$outputDir" (Join-Path $PSScriptRoot 'setup.iss')
-    $installer = Join-Path $outputDir 'PDF-Translator-2.10.2-build28-windows-x64-setup.exe'
+    $installer = Join-Path $outputDir 'PDF-Translator-2.10.2-build29-windows-x64-setup.exe'
     if ((Get-Item -LiteralPath $installer).Length -gt 270MB) {
         throw 'The Windows installer exceeds the 270 MiB size budget.'
     }

@@ -2,7 +2,7 @@ name: Windows x64 and macOS regression
 
 on:
   push:
-    branches: [codex/windows-x64]
+    branches: [codex/windows-x64, codex/windows-parity-candidate]
   pull_request:
     paths:
       - .github/workflows/windows-x64.yml
@@ -53,7 +53,7 @@ jobs:
           if ($remove.ExitCode -ne 0 -or (Test-Path "$dir/PDF Translator.exe")) { throw 'Uninstall failed.' }
       - uses: actions/upload-artifact@v4
         with:
-          name: pdf-translator-build28-windows-x64
+          name: pdf-translator-build29-windows-x64
           path: dist/windows-x64/*
           if-no-files-found: error
   macos:
