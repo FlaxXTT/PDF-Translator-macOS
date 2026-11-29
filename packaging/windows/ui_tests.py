@@ -266,7 +266,7 @@ def reader_regressions(page, base, pdf, item):
 
 
 def native_export_report(app, env, pdf, output, regression):
-    from pywinauto import Desktop
+    from pywinauto import Desktop, keyboard
     from zotero_ui_test import visible_control
 
     with running(app, env, native=True) as (pid, base):
@@ -292,9 +292,18 @@ def native_export_report(app, env, pdf, output, regression):
         edits = window.descendants(control_type="Edit")
         assert edits, "The Windows Save As dialog has no file name control"
         filename = next((edit for edit in edits if edit.element_info.automation_id == "1001"), edits[0])
-        filename.set_edit_text(str(target))
-        window.child_window(title="Save", control_type="Button").click_input()
-        eventually(target.is_file, seconds=12)
+        filename.click_input()
+        keyboard.send_keys("^a")
+        keyboard.send_keys(f'"{target}"', with_spaces=True)
+        window.capture_as_image().save(output / "save-dialog-destination.png")
+        keyboard.send_keys("{ENTER}")
+        try:
+            eventually(target.is_file, seconds=12)
+        except AssertionError as error:
+            if native_dialog(pid):
+                window.capture_as_image().save(output / "save-dialog-after-submit.png")
+            matches = [file.name for file in target.parent.glob("*glossary*")]
+            raise AssertionError(f"Export destination files: {matches}") from error
         terms = json.loads(target.read_text(encoding="utf-8"))
         assert "water temperature" in json.dumps(terms), terms
         return True

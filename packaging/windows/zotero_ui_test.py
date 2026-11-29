@@ -45,7 +45,7 @@ def read_bridge(data):
     return json.loads((data / "bridge.json").read_bytes())
 
 
-def test(zotero, app):
+def test(zotero, app, output):
     assert os.environ.get("GITHUB_ACTIONS") == "true", "Use a disposable GitHub Windows runner"
     data = Path(os.environ["LOCALAPPDATA"]) / "Hermeneuein"
     assert not data.exists(), "This test requires a clean Windows user"
@@ -94,12 +94,28 @@ def test(zotero, app):
             registered = eventually(lambda: api(base, "/api/zotero/plugin-status"),
                                     lambda value: value["plugin_recognized"], 24)
             if not registered["plugin_enabled"] and not registered["plugin_configured"]:
+                print("Zotero recognized the bundled XPI and requires enablement.")
                 main = eventually(zotero_window, seconds=12)
                 click_tools(main.process_id(), "Plugins")
+
                 def enable_button():
-                    return (visible_control(main.process_id(), "Enable", "Button")
-                            or visible_control(main.process_id(), "Enable", "CheckBox"))
-                eventually(enable_button, seconds=15).click_input()
+                    for window in Desktop(backend="uia").windows(process=main.process_id()):
+                        for wrapper in window.descendants(title_re=r"(?i)^Enable\b"):
+                            if wrapper.is_visible():
+                                return wrapper
+                    return None
+
+                try:
+                    eventually(enable_button, seconds=15).click_input()
+                except AssertionError:
+                    for index, window in enumerate(Desktop(backend="uia").windows(process=main.process_id())):
+                        if window.is_visible():
+                            window.capture_as_image().save(output / f"zotero-window-{index}.png")
+                            for wrapper in window.descendants():
+                                label = wrapper.window_text()
+                                if label.strip() and wrapper.is_visible():
+                                    print(wrapper.element_info.control_type, label)
+                    raise
                 print("Zotero recognized the bundled XPI and required a user click to enable it.")
             status = eventually(lambda: api(base, "/api/zotero/plugin-status"),
                                 lambda value: value["plugin_enabled"], 24)
@@ -134,5 +150,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("zotero", type=Path)
     parser.add_argument("app", type=Path)
+    parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    test(args.zotero.resolve(), args.app.resolve())
+    args.output.mkdir(parents=True, exist_ok=True)
+    test(args.zotero.resolve(), args.app.resolve(), args.output.resolve())
