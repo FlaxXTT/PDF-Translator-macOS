@@ -11,8 +11,9 @@ import tempfile
 import time
 from urllib.parse import quote
 from urllib.request import ProxyHandler, build_opener
+from uuid import uuid4
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from smoke import api, eventually, write_pdf
 
@@ -26,19 +27,51 @@ def free_port():
 @contextmanager
 def running(app, env, native):
     args = [str(app)] if native else [str(app), "--browser"]
-    process = subprocess.Popen(args, env=env)
-    try:
-        def endpoint():
-            if process.poll() is not None:
-                raise AssertionError(f"Desktop exited with {process.returncode}")
-            bridge = json.loads((Path(env["HERMENEUEIN_DATA"]) / "bridge.json").read_bytes())
-            if bridge["pid"] == process.pid and api(bridge["url"], "/api/state"):
-                return bridge["url"]
-        yield process, eventually(endpoint)
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(10)
+    data = Path(env["HERMENEUEIN_DATA"])
+    (data / "bridge.json").unlink(missing_ok=True)
+
+    def endpoint():
+        bridge = json.loads((data / "bridge.json").read_bytes())
+        if api(bridge["url"], "/api/state"):
+            return bridge
+
+    # Hosted Windows runs steps elevated. Start the native UI with a normal
+    # desktop token so the runner exercises the same WebView2 as a normal user.
+    if native and os.environ.get("GITHUB_ACTIONS") == "true":
+        task = f"PDFTranslatorUITest-{uuid4().hex}"
+        launcher = data.parent / "launch.cmd"
+        def cmd_escape(value):
+            return value.replace("%", "%%")
+        variables = ("HERMENEUEIN_DATA", "HERMENEUEIN_NO_OPEN", "WEBVIEW2_USER_DATA_FOLDER",
+                     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "NO_PROXY")
+        launcher.write_text(
+            "@echo off\n" + "".join(f'set "{name}={cmd_escape(env[name])}"\n' for name in variables)
+            + f'"{cmd_escape(str(app))}"\n', encoding="ascii",
+        )
+        subprocess.run(
+            ["schtasks", "/create", "/tn", task, "/tr", f'cmd.exe /d /c ""{launcher}""',
+             "/sc", "once", "/st", "00:00", "/ru", os.environ["USERNAME"], "/it", "/rl", "limited", "/f"],
+            check=True, capture_output=True,
+        )
+        try:
+            subprocess.run(["schtasks", "/run", "/tn", task], check=True, capture_output=True)
+            bridge = eventually(endpoint)
+            yield bridge["pid"], bridge["url"]
+        finally:
+            if 'bridge' in locals():
+                subprocess.run(["taskkill", "/PID", str(bridge["pid"]), "/T"], capture_output=True)
+            subprocess.run(["schtasks", "/end", "/tn", task], capture_output=True)
+            subprocess.run(["schtasks", "/delete", "/tn", task, "/f"], capture_output=True)
+    else:
+        process = subprocess.Popen(args, env=env)
+        try:
+            bridge = eventually(endpoint)
+            assert process.pid == bridge["pid"]
+            yield process.pid, bridge["url"]
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(10)
 
 
 def seed(base, pdf, key, title):
@@ -128,12 +161,20 @@ def browser_page(pw, base, port, native):
         browser.close()
 
 
-def reader_report(page, base, item, output):
+def wait_reader(page, title):
+    try:
+        expect(page.locator("#zotero-doc-title")).to_have_text(title, timeout=15000)
+        page.locator("#zotero-reader-body").wait_for(timeout=15000)
+    except Exception as error:
+        status = page.locator("#zotero-reader-status").text_content()
+        raise AssertionError(f"Reader did not open {title}: {status}") from error
+    assert page.locator("#zotero-doc-title").inner_text() == title
+
+
+def reader_report(page, base, item, output, regression):
     api(base, "/api/zotero/open", item)
-    page.locator("#zotero-reader-body").wait_for()
+    wait_reader(page, item["title"])
     page.locator(".z-pdf-page canvas").first.wait_for()
-    title = page.locator("#zotero-doc-title").inner_text()
-    assert title == item["title"], title
     measured = []
     for width, height in [(980, 638), (920, 620), (1280, 800)]:
         page.set_viewport_size({"width": width, "height": height})
@@ -170,6 +211,15 @@ def reader_report(page, base, item, output):
     page.locator("#zotero-mode-zh").click()
     assert page.locator("#zotero-pane-left").is_hidden()
     page.locator("#zotero-mode-pdf").click()
+    if regression:
+        split = page.locator("#zotero-splitter")
+        before = page.locator("#zotero-pane-left").evaluate("(e) => e.clientWidth")
+        split.press("ArrowRight")
+        assert page.locator("#zotero-pane-left").evaluate("(e) => e.clientWidth") > before
+        split.press("ArrowLeft")
+        page.locator("#zotero-zoom-in").click()
+        page.locator("#zotero-zoom-label").press("Space")
+        assert page.locator("#zotero-zoom-label").inner_text() == "100%"
     page.locator("#zotero-margin-toggle").click()
     page.locator("#zotero-margin-reset").click()
     slider.press("Escape")
@@ -177,11 +227,41 @@ def reader_report(page, base, item, output):
     return {"fit_width": measured, "margin_range": [4, 70], "annotation_dock": dock}
 
 
+def reader_regressions(page, base, pdf, item):
+    page.locator("#zotero-more-btn").click()
+    page.locator("#zotero-font-inc").click()
+    page.locator("#zotero-font-toggle").click()
+    page.locator("#zotero-term-toggle").click()
+    page.locator("#zotero-more-btn").click()
+    page.set_viewport_size({"width": 920, "height": 620})
+    page.locator("#zotero-pane-left").evaluate("(pane) => pane.scrollTop = 100")
+    page.wait_for_function("""async (key) => {
+        const layout = await (await fetch("/api/zotero/reader-layout")).json();
+        return layout.font_size === 17.5 && layout.serif && !layout.show_terms
+            && layout.reading_positions.some((position) => position.lib_key === key && position.left > 0);
+    }""", arg=item["lib_key"])
+
+    held = []
+    second = seed(base, pdf, "FIXTURE02", "Latest synthetic paper")
+    wait_reader(page, second["title"])
+    page.route("**/api/zotero/doc/*FIXTURE01", lambda route: held.append(route), times=1)
+    api(base, "/api/zotero/open", item)
+    deadline = time.monotonic() + 8
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    assert held, "The older paper request was not intercepted"
+    api(base, "/api/zotero/open", second)
+    wait_reader(page, second["title"])
+    held[0].continue_()
+    page.wait_for_timeout(500)
+    wait_reader(page, second["title"])
+
+
 class NativeDebugUnavailable(Exception):
     pass
 
 
-def run(app, output, native):
+def run(app, output, native, regression):
     with tempfile.TemporaryDirectory(prefix="pdft-parity-", ignore_cleanup_errors=True) as tmp:
         fixture = Path(tmp).resolve()
         data = fixture / "translated-fixture"
@@ -193,7 +273,7 @@ def run(app, output, native):
                "HOME": str(fixture), "NO_PROXY": "127.0.0.1,localhost",
                "no_proxy": "127.0.0.1,localhost", "WEBVIEW2_USER_DATA_FOLDER": str(fixture / "webview"),
                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}"}
-        with running(app, env, native) as (process, base), sync_playwright() as pw, browser_page(pw, base, port, native) as (page, engine):
+        with running(app, env, native) as (pid, base), sync_playwright() as pw, browser_page(pw, base, port, native) as (page, engine):
             page.locator("#pick-files").wait_for()
             page.screenshot(path=output / "workbench.png", animations="disabled")
             page.locator("#settings-tab").click()
@@ -204,7 +284,7 @@ def run(app, output, native):
             chooser.value.set_files(pdf)
             page.get_by_text(pdf.name, exact=True).first.wait_for()
             item = seed(base, pdf, "FIXTURE01", "Synthetic paper")
-            report = reader_report(page, base, item, output)
+            report = reader_report(page, base, item, output, regression)
             report["engine"] = engine
             if engine == "WebView2":
                 page.locator("#zotero-more-btn").click()
@@ -213,23 +293,37 @@ def run(app, output, native):
                 export.wait_for()
                 export.click(no_wait_after=True)
                 try:
-                    dialog = eventually(lambda: native_dialog(process.pid), seconds=4)
+                    dialog = eventually(lambda: native_dialog(pid), seconds=4)
                 except AssertionError:
                     dialog = None
                 report["native_save_dialog"] = bool(dialog)
                 if dialog:
                     cancel_dialog(dialog)
+                page.keyboard.press("Escape")
+            if regression:
+                reader_regressions(page, base, pdf, item)
+                report["reader_preferences_saved"] = True
+                report["latest_handoff_kept"] = True
             print(json.dumps(report, ensure_ascii=False))
+        if regression:
+            # A fresh loopback port proves the state came from app data rather than browser storage.
+            with running(app, env, native=False) as (_, restarted):
+                layout = api(restarted, "/api/zotero/reader-layout")
+                assert layout["font_size"] == 17.5 and layout["serif"] and not layout["show_terms"]
+                assert any(pos["lib_key"] == item["lib_key"] and pos["left"] > 0
+                           for pos in layout["reading_positions"])
+
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--regression", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     try:
-        run(args.app.resolve(), args.output.resolve(), native=os.name == "nt")
+        run(args.app.resolve(), args.output.resolve(), native=os.name == "nt", regression=args.regression)
     except NativeDebugUnavailable:
         print("WebView2 DevTools port unavailable on this runner. Checking the shared UI in Edge.")
-        run(args.app.resolve(), args.output.resolve(), native=False)
+        run(args.app.resolve(), args.output.resolve(), native=False, regression=args.regression)

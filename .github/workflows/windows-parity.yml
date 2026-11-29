@@ -68,7 +68,7 @@ jobs:
           Copy-Item -Recurse web "$app/Resources"
           Copy-Item 'target/x86_64-pc-windows-msvc/debug/hermeneuein.exe' "$app/PDF Translator.exe"
           python -m pip install playwright==1.55.0
-          python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review"
+          python packaging/windows/ui_tests.py "$app/PDF Translator.exe" "$env:RUNNER_TEMP/ui-review" --regression
       - name: Verify the plugin in Zotero 10
         if: always()
         run: |
