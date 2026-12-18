@@ -157,7 +157,7 @@ pub fn run(
     opts: &PdfOptions,
     cancellation: &AtomicBool,
     progress: impl Fn(u8, &str) + Send + Sync,
-    mut translate: impl FnMut(&[String], &[(String, String)]) -> Result<Vec<(String, bool)>, String>,
+    mut translate: impl FnMut(&[(String, Option<String>)], &[(String, String)]) -> Result<Vec<(String, bool)>, String>,
     mut extract_terms: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<(PdfResult, usize), String> {
     let mut cancel = Cancel(cancellation);
@@ -319,20 +319,78 @@ pub fn run(
         None
     };
     progress(35, "Translating text");
+    // Build a compact read-only paper background from the opening paragraphs on page 0.
+    let paper_bg = {
+        let mut excerpt = String::new();
+        for job in jobs.iter().take(6) {
+            if job.page > 0 {
+                break;
+            }
+            let t = job.text.trim();
+            if t.len() < 16 {
+                continue;
+            }
+            if !excerpt.is_empty() {
+                excerpt.push('\n');
+            }
+            excerpt.push_str(t);
+            if excerpt.chars().count() >= 700 {
+                break;
+            }
+        }
+        let clipped: String = excerpt.chars().take(700).collect();
+        (!clipped.is_empty()).then_some(clipped)
+    };
     let mut translated = 0;
     let mut retained_paragraphs = 0;
+    let mut global_idx = 0usize;
     for batch in jobs.chunks(12) {
         cancel.check()?;
         let texts = batch.iter().map(|job| job.text.clone()).collect::<Vec<_>>();
+        let items: Vec<(String, Option<String>)> = batch
+            .iter()
+            .enumerate()
+            .map(|(offset, job)| {
+                let idx = global_idx + offset;
+                let mut ctx_parts = Vec::new();
+                if let Some(bg) = &paper_bg {
+                    ctx_parts.push(format!("Document opening: {bg}"));
+                }
+                if idx > 0 {
+                    let prev_tail: String = jobs[idx - 1]
+                        .text
+                        .trim()
+                        .chars()
+                        .rev()
+                        .take(200)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    if !prev_tail.is_empty() {
+                        ctx_parts.push(format!("Previous paragraph tail: {prev_tail}"));
+                    }
+                }
+                let ctx = (!ctx_parts.is_empty()).then(|| ctx_parts.join("\n"));
+                (job.text.clone(), ctx)
+            })
+            .collect();
+        global_idx += batch.len();
         let terms = glossary
             .as_ref()
             .map(|glossary| glossary.active_entries_for_text(&texts.join("\n")))
             .unwrap_or_default();
-        let mut translate = |texts: &[String]| translate(texts, &terms);
-        let values = translate(&texts)?;
+        let values = translate(&items, &terms)?;
         if values.len() != batch.len() {
             return Err("The translation service returned a different number of paragraphs than requested.".into());
         }
+        let mut translate_plain = |parts: &[String]| {
+            let plain_items: Vec<(String, Option<String>)> = parts
+                .iter()
+                .map(|p| (p.clone(), paper_bg.clone()))
+                .collect();
+            translate(&plain_items, &terms)
+        };
         for (job, (value, kept_source)) in batch.iter().zip(values) {
             cancel.check()?;
             let (applied, retained) = if kept_source && value == job.text {
@@ -343,7 +401,7 @@ pub fn run(
                     Err(error) => {
                         cancel.check()?;
                         let Some((repaired, repaired_kept_source)) =
-                            job.preserve_markers(&mut translate)?
+                            job.preserve_markers(&mut translate_plain)?
                         else {
                             return Err(error);
                         };

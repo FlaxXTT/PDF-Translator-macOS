@@ -1,5 +1,6 @@
 import { PdfPreview } from "/preview.js";
 import { createInlineSelect } from "/inline-select.js";
+import { initZoteroModule } from "/zotero.js";
 
 const byId = (id) => document.getElementById(id);
 const setText = (element, value) => {
@@ -38,32 +39,134 @@ const downloadButton = byId("workspace-download-button");
 const downloads = byId("workspace-downloads");
 
 const languageOptions = [
-  ["auto", "Auto-detect"], ["en", "English"], ["zh-CN", "Simplified Chinese"], ["zh-TW", "Traditional Chinese (Taiwan)"],
-  ["zh-HK", "Traditional Chinese (Hong Kong)"], ["ja", "Japanese"], ["ko", "Korean"], ["fr", "French"], ["de", "German"],
-  ["es", "Spanish"], ["ru", "Russian"], ["it", "Italian"], ["pt", "Portuguese"], ["ar", "Arabic"],
-  ["hi", "Hindi"], ["id", "Indonesian"], ["nl", "Dutch"], ["sv", "Swedish"], ["th", "Thai"],
-  ["tr", "Turkish"], ["uk", "Ukrainian"], ["vi", "Vietnamese"]
+  ["auto", "自动检测"], ["en", "English"], ["zh-CN", "简体中文"], ["zh-TW", "繁體中文（台灣）"],
+  ["zh-HK", "繁體中文（香港）"], ["ja", "日文"], ["ko", "한국어"], ["fr", "Français"], ["de", "Deutsch"],
+  ["es", "Español"], ["ru", "Русский"], ["it", "Italiano"], ["pt", "Português"], ["ar", "العربية"],
+  ["hi", "हिन्दी"], ["id", "Bahasa Indonesia"], ["nl", "Nederlands"], ["sv", "Svenska"], ["th", "ไทย"],
+  ["tr", "Türkçe"], ["uk", "Українська"], ["vi", "Tiếng Việt"]
 ];
 const standardService = "SiliconFlowFree";
-const standardLabel = "SiliconFlow Free";
+const standardLabel = "SiliconFlow Free（免 Key）";
 const servicePresets = new Map([
-  ["openai", { name: "OpenAI · GPT-6 Luna", url: "https://api.openai.com/v1", model: "gpt-6-luna" }],
-  ["deepseek", { name: "DeepSeek · Flash", url: "https://api.deepseek.com", model: "deepseek-flash" }],
-  ["gemini", {
-    name: "Google · Gemini 4 Hydrogen",
+  // 免 API Key · 直接使用（免费）
+  ["pollinations-openai", {
+    group: "keyless",
+    noKey: true,
+    name: "Pollinations · OpenAI（免 Key）",
+    url: "https://text.pollinations.ai/v1",
+    model: "openai",
+  }],
+  ["pollinations-deepseek", {
+    group: "keyless",
+    noKey: true,
+    name: "Pollinations · DeepSeek（免 Key）",
+    url: "https://text.pollinations.ai/v1",
+    model: "deepseek",
+  }],
+
+  // 长期免费 · 需填 API Key
+  ["glm45-flash", {
+    group: "free",
+    name: "智谱 BigModel · GLM-4.5-Flash（长期免费）",
+    url: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.5-flash",
+  }],
+  ["glm47-flash", {
+    group: "free",
+    name: "智谱 BigModel · GLM-4.7-Flash（免费）",
+    url: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.7-flash",
+  }],
+  ["openrouter-free", {
+    group: "free",
+    name: "OpenRouter · 自动免费路由（长期免费）",
+    url: "https://openrouter.ai/api/v1",
+    model: "openrouter/free",
+  }],
+  ["groq-llama70b", {
+    group: "free",
+    name: "Groq · Llama 3.3 70B（长期免费）",
+    url: "https://api.groq.com/openai/v1",
+    model: "llama-3.3-70b-versatile",
+  }],
+  ["cerebras-llama70b", {
+    group: "free",
+    name: "Cerebras · Llama 3.3 70B（免费）",
+    url: "https://api.cerebras.ai/v1",
+    model: "llama-3.3-70b",
+  }],
+  ["gemini-flash", {
+    group: "free",
+    name: "Google · Gemini 2.5 Flash（免费额度）",
     url: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-4-hydrogen",
+    model: "gemini-2.5-flash",
+  }],
+  ["modelscope-qwen3", {
+    group: "free",
+    name: "魔搭 ModelScope · Qwen3-32B（每日免费）",
+    url: "https://api-inference.modelscope.cn/v1",
+    model: "Qwen/Qwen3-32B",
+  }],
+  ["siliconflow-qwen3", {
+    group: "free",
+    name: "硅基流动 SiliconFlow · Qwen3-8B（长期免费）",
+    url: "https://api.siliconflow.cn/v1",
+    model: "Qwen/Qwen3-8B",
+  }],
+  ["nvidia-llama70b", {
+    group: "free",
+    name: "NVIDIA NIM · Llama 3.3 70B（免费额度）",
+    url: "https://integrate.api.nvidia.com/v1",
+    model: "meta/llama-3.3-70b-instruct",
+  }],
+
+  // 主流低价 · 需填 API Key
+  ["deepseek", {
+    group: "paid",
+    name: "DeepSeek · DeepSeek-Chat（超低价）",
+    legacyName: "DeepSeek · Flash",
+    url: "https://api.deepseek.com",
+    model: "deepseek-chat",
+  }],
+  ["glm47", {
+    group: "paid",
+    name: "智谱 BigModel · GLM-4.7（低价）",
+    legacyName: "智谱 · GLM-4.7",
+    url: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.7",
+  }],
+  ["qwen-plus", {
+    group: "paid",
+    name: "阿里百炼 · Qwen-Plus（低价）",
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
   }],
   ["kimi", {
-    name: "Kimi · K3.1 Pro (Global)",
-    legacyName: "Kimi · K3.1 Pro（国际）",
-    url: "https://api.moonshot.ai/v1",
-    model: "kimi-k3.1-pro",
+    group: "paid",
+    name: "Kimi · K2（低价）",
+    legacyName: "Kimi · K3.1 Pro (Global)",
+    url: "https://api.moonshot.cn/v1",
+    model: "kimi-k2-0905-preview",
+  }],
+  ["openai", {
+    group: "paid",
+    name: "OpenAI · GPT-4.1 mini（低价）",
+    legacyName: "OpenAI · GPT-6 Luna",
+    url: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
   }],
 ]);
-byId("settings-model-presets").replaceChildren(
-  ...Array.from(servicePresets, ([id, preset]) => new Option(preset.name, id)),
-);
+{
+  const keylessGroup = byId("settings-keyless-presets");
+  const freeGroup = byId("settings-free-presets");
+  const paidGroup = byId("settings-paid-presets");
+  for (const [id, preset] of servicePresets) {
+    const opt = new Option(preset.name, id);
+    if (preset.group === "keyless") keylessGroup.appendChild(opt);
+    else if (preset.group === "free") freeGroup.appendChild(opt);
+    else paidGroup.appendChild(opt);
+  }
+}
 const inlineSelects = new Map(
   Array.from(document.querySelectorAll("#yepage-main select, #yepage-settings select"), (select) => [
     select, createInlineSelect(select, closeInlineSelects),
@@ -95,7 +198,7 @@ let snapshot = { documents: [], profiles: {} };
 let options = {
   from: "en", to: "zh-CN", pages: "", format: "both",
   translated_only: false, translated_first: false, alternate: false, prompt: "", json_mode: false,
-  glossary: false, min_text_length: 5, font_family: "",
+  glossary: false, min_text_length: 5, font_family: "", zotero_storage_dir: "",
 };
 let source = "file";
 let chosen = { file: null, link: null };
@@ -137,9 +240,10 @@ const viewer = new PdfPreview({
   pageTotal: byId("preview-page-total"),
 });
 
-function status(element, text, isError = false) {
+function status(element, text, isError = false, isSuccess = false) {
   setText(element, text);
   element.toggleAttribute("data-error", Boolean(isError && text));
+  element.toggleAttribute("data-success", Boolean(isSuccess && !isError && text));
 }
 
 function optionsFor(select, entries, value) {
@@ -306,7 +410,7 @@ function renderWorkspace() {
   linkForm.hidden = source !== "link";
   byId("pick-files").disabled = locked;
   byId("workspace-preview-empty").disabled = locked;
-  setText(byId("preview-empty-label"), source === "link" ? "Paste a PDF link" : "Choose PDF");
+  setText(byId("preview-empty-label"), source === "link" ? "粘贴 PDF 链接" : "选择 PDF");
   byId("preview-drop-hint").hidden = source === "link";
   linkInput.disabled = locked;
   updateLinkImport();
@@ -335,8 +439,8 @@ function renderWorkspace() {
 
   const translate = byId("workspace-translate");
   translate.disabled = locked || !docs.length;
-  const translateLabel = docs.length > 1 ? `Translate ${docs.length} PDFs` : "Translate";
-  setText(translate, translating ? "Translating…" : docs.length ? translateLabel : "Add a PDF");
+  const translateLabel = docs.length > 1 ? `开始翻译 (${docs.length} 份 PDF)` : "开始翻译";
+  setText(translate, translating ? "正在翻译…" : docs.length ? translateLabel : "添加 PDF");
   byId("workspace-cancel").hidden = !translating && !importing;
   byId("workspace-cancel").disabled = cancelingImport || ["canceling", "cancelling"].includes(snapshot.job?.status)
     || Boolean(stagedAction && !importing);
@@ -381,14 +485,50 @@ function activeProvider() {
   return "custom";
 }
 
+function getServiceConnectedMap() {
+  try {
+    return JSON.parse(localStorage.getItem("hermeneuein_service_connected") || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function setServiceConnected(serviceName, connected) {
+  if (!serviceName) return;
+  const map = getServiceConnectedMap();
+  map[serviceName] = Boolean(connected);
+  try {
+    localStorage.setItem("hermeneuein_service_connected", JSON.stringify(map));
+  } catch {}
+  syncServiceDot();
+}
+
+function syncServiceDot() {
+  const pill = byId("active-service");
+  if (!pill) return;
+  const service = snapshot.service || {};
+  const name = snapshot.active_service || service.name || standardService;
+  const active = activeProvider();
+  const activeLabel = active === standardService ? standardLabel : servicePresets.get(active)?.name ?? name;
+  const map = getServiceConnectedMap();
+  const connected = map[name] === true;
+  pill.toggleAttribute("data-connected", connected);
+  pill.title = `${activeLabel} · ${connected ? "已接通" : "未接通（点击设置并测试连接）"}`;
+}
+
+window.__setServiceConnected = (ok) => {
+  const name = snapshot.active_service || snapshot.service?.name || standardService;
+  setServiceConnected(name, ok);
+};
+
 function renderService() {
   const service = snapshot.service || {};
   const name = snapshot.active_service || service.name || standardService;
   const active = activeProvider();
   const activeLabel = active === standardService ? standardLabel : servicePresets.get(active)?.name ?? name;
   setText(byId("workspace-active-service"), activeLabel);
-  byId("active-service").title = activeLabel;
   setText(byId("settings-active-service"), activeLabel);
+  syncServiceDot();
   settingsProvider.value = selectedProvider;
   settingsProvider.disabled = profilePending;
 
@@ -397,11 +537,15 @@ function renderService() {
   setText(profileHeading, preset?.name ?? "Custom service");
   for (const section of customProfileSections) section.hidden = usePreset;
   profileName.disabled = profileModel.disabled = profileUrl.disabled = usePreset;
-  profileKey.required = usePreset;
+  const hasSavedKey = Boolean(service.has_key && active === selectedProvider);
+  const keylessPreset = Boolean(preset?.noKey);
+  profileKey.required = usePreset && !keylessPreset && !hasSavedKey;
   profileKey.disabled = profilePending;
-  profileKey.placeholder = usePreset && service.has_key && active === selectedProvider
-    ? "Enter a replacement key"
-    : usePreset ? "" : "Optional for localhost";
+  profileKey.placeholder = keylessPreset
+    ? "免 API Key，留空直接点击「应用」即可使用"
+    : hasSavedKey
+      ? "已保存 API Key（留空即沿用，无需重填）"
+      : usePreset ? "请输入 API Key" : "本地服务可留空";
 
   const profiles = snapshot.profiles || {};
   if (!(activeProfile && Object.hasOwn(profiles, activeProfile))) activeProfile = "";
@@ -528,24 +672,41 @@ function addFiles(files) {
 
 function jobOptions() {
   const { pages, ...rest } = options;
-  if (rest.from !== "auto" && rest.from === rest.to) throw new Error("Choose different source and target languages.");
+  if (rest.from !== "auto" && rest.from === rest.to) throw new Error("源语言和目标语言不能相同。");
   const minLength = Number(rest.min_text_length);
-  if (!Number.isSafeInteger(minLength) || minLength < 0) throw new Error("Minimum text length must be a whole number of 0 or more.");
-  return { ...rest, pages: pages.trim(), min_text_length: minLength,
-    font_family: rest.font_family.trim() || null };
+  if (!Number.isSafeInteger(minLength) || minLength < 0) throw new Error("最小文本长度必须为大于等于 0 的整数。");
+  return { ...rest, pages: (pages || "").trim(), min_text_length: minLength,
+    font_family: (rest.font_family || "").trim() || null,
+    zotero_storage_dir: (rest.zotero_storage_dir || "").trim() || null };
+}
+
+function syncDependentOutputControls() {
+  const monoOnly = options.format === "mono";
+  for (const key of ["translated_first", "alternate"]) {
+    for (const el of document.querySelectorAll(`[data-setting="${key}"]`)) {
+      el.disabled = monoOnly;
+      el.closest("label")?.toggleAttribute("data-disabled", monoOnly);
+    }
+  }
+  const allPages = !(options.pages || "").trim();
+  for (const el of document.querySelectorAll(`[data-setting="translated_only"]`)) {
+    el.disabled = allPages;
+    el.closest("label")?.toggleAttribute("data-disabled", allPages);
+  }
 }
 
 function setSetting(key, value) {
-  options[key] = value;
+  options[key] = value ?? "";
   for (const control of document.querySelectorAll(`[data-setting="${key}"]`)) {
     if (control.type === "checkbox") control.checked = Boolean(value);
-    else if (control.value !== String(value)) control.value = value;
+    else if (control.value !== String(value ?? "")) control.value = value ?? "";
     inlineSelects.get(control)?.sync();
   }
   if (key === "from") {
     languageSwap.disabled = value === "auto";
-    languageSwap.title = languageSwap.disabled ? "Choose a source language to swap" : "Swap languages";
+    languageSwap.title = languageSwap.disabled ? "请先选择源语言后再互换" : "互换语言";
   }
+  if (key === "format" || key === "pages") syncDependentOutputControls();
 }
 
 function syncLanguageSelects() {
@@ -558,12 +719,14 @@ function syncLanguageSelects() {
 
 function restoreSettings(data) {
   for (const key of ["from", "to", "translated_only", "translated_first", "alternate", "prompt", "json_mode",
-    "glossary", "min_text_length", "font_family"]) {
-    setSetting(key, data[key] ?? options[key]);
+    "glossary", "min_text_length", "font_family", "zotero_storage_dir"]) {
+    const incoming = data[key];
+    setSetting(key, incoming === undefined || incoming === null ? (key === "font_family" || key === "zotero_storage_dir" ? "" : options[key]) : incoming);
   }
   setSetting("format", knownFormats.includes(data.format) ? data.format : options.format);
   setSetting("pages", typeof data.pages === "string" ? data.pages : "");
   syncLanguageSelects();
+  syncDependentOutputControls();
 }
 
 function configureTabs(list, onChoose = () => {}) {
@@ -712,16 +875,16 @@ function profileFormValues() {
   };
 }
 
-async function manageProfile(planned, action, feedback = profileStatus) {
+async function manageProfile(planned, action, feedback = profileStatus, markSuccess = false) {
   if (profilePending) return;
   profilePending = true;
   status(feedback, planned);
   renderService();
   try {
     const message = await action();
-    status(feedback, message);
+    status(feedback, message, false, markSuccess);
   } catch (error) {
-    status(feedback, error.message, true);
+    status(feedback, error.message, true, false);
   } finally {
     profilePending = false;
     renderService();
@@ -748,39 +911,47 @@ function setSecretVisibility(visible) {
 }
 
 byId("profile-key-toggle").addEventListener("click", () => setSecretVisibility(profileKey.type === "password"));
-profileSave.addEventListener("click", () => manageProfile("Saving…", async () => {
+profileSave.addEventListener("click", () => manageProfile("正在保存…", async () => {
   const { name, url, model } = profileFormValues();
   await api("/api/profiles", { method: "POST", json: { name, url, model } });
   activeProfile = name;
   await refresh();
-  return "Profile saved without the API key.";
+  return "配置已保存（不含 API Key）";
 }));
-profileDelete.addEventListener("click", () => manageProfile("Deleting…", async () => {
+profileDelete.addEventListener("click", () => manageProfile("正在删除…", async () => {
   if (!activeProfile) return "";
   await api(`/api/profiles/${encodeURIComponent(activeProfile)}`, { method: "DELETE" });
   activeProfile = "";
   profileName.value = profileUrl.value = profileModel.value = profileKey.value = "";
   setSecretVisibility(false);
   await refresh();
-  return "Profile deleted";
+  return "配置已删除";
 }));
 profileTest.addEventListener("click", () => {
   if (profileKey.required && !profileKey.reportValidity()) return;
-  manageProfile("Testing connection…", async () => {
-    const { url, model, key } = profileFormValues();
-    const response = await api("/api/profiles/test", { method: "POST", json: { url, model, key } });
-    return typeof response === "string" ? response : response?.message || "Connection successful";
-  });
+  const { name, url, model, key } = profileFormValues();
+  const targetName = name || snapshot.active_service || standardService;
+  manageProfile("正在测试连接…", async () => {
+    try {
+      const response = await api("/api/profiles/test", { method: "POST", json: { url, model, key } });
+      setServiceConnected(targetName, true);
+      const msg = typeof response === "string" ? response : response?.message || "连接成功";
+      return `● ${msg}`;
+    } catch (err) {
+      setServiceConnected(targetName, false);
+      throw err;
+    }
+  }, profileStatus, true);
 });
 byId("profile-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  manageProfile("Applying…", async () => {
+  manageProfile("正在应用…", async () => {
     const preset = servicePresets.has(selectedProvider);
     await api("/api/service", { method: "POST", json: profileFormValues() });
     if (!preset) selectedProvider = "custom";
     setSecretVisibility(false);
     await refresh();
-    return preset ? "Service applied. Save settings to keep it after restart." : "Service applied";
+    return "服务已应用并自动保存";
   });
 });
 settingsProvider.addEventListener("change", () => {
@@ -794,7 +965,7 @@ settingsProvider.addEventListener("change", () => {
     (servicePresets.has(selectedProvider) ? profileKey : profileName).focus();
     return;
   }
-  manageProfile("Applying…", async () => {
+  manageProfile("正在应用…", async () => {
     try {
       await api("/api/service", { method: "POST", json: { name: standardService } });
     } catch (error) {
@@ -802,7 +973,7 @@ settingsProvider.addEventListener("change", () => {
       throw error;
     }
     await refresh();
-    return "Service applied";
+    return "已切换为 SiliconFlow Free 并保存";
   }, settingsStatus);
 });
 
@@ -825,10 +996,11 @@ byId("settings-save").addEventListener("click", async (event) => {
   if (settingsPending) return;
   const button = event.currentTarget;
   settingsPending = button.disabled = true;
-  status(settingsStatus, "Saving…");
+  status(settingsStatus, "正在保存…");
   try {
     await api("/api/settings", { method: "POST", json: jobOptions() });
-    status(settingsStatus, "Settings saved");
+    status(settingsStatus, "设置已保存");
+    zoteroModule?.refreshLibrary();
   } catch (error) {
     status(settingsStatus, error.message, true);
   } finally {
@@ -936,3 +1108,14 @@ refresh({ initialize: true }).catch((error) => {
   workspaceError = true;
   renderWorkspace();
 });
+
+const zoteroModule = initZoteroModule({
+  onSwitchToZoteroTab: () => chooseTop(byId("zotero-tab")),
+  onOpenInWorkspace: async () => {
+    chooseTop(byId("workspace-tab"));
+    switchSource("file");
+    await refresh();
+  },
+});
+byId("zotero-tab").addEventListener("click", () => zoteroModule.refreshLibrary());
+zoteroModule.refreshLibrary();

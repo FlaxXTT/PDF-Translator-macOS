@@ -6,6 +6,8 @@
 	<string>PDF Translator</string>
 	<key>CFBundleExecutable</key>
 	<string>PDFMathTranslate</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.codex.pdfmathtranslate</string>
 	<key>CFBundleName</key>

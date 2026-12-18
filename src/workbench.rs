@@ -44,6 +44,7 @@ pub(crate) struct Options {
     pub glossary: bool,
     pub min_text_length: usize,
     pub font_family: Option<String>,
+    pub zotero_storage_dir: Option<String>,
 }
 
 impl Default for Options {
@@ -61,6 +62,7 @@ impl Default for Options {
             glossary: false,
             min_text_length: 5,
             font_family: None,
+            zotero_storage_dir: None,
         }
     }
 }
@@ -197,6 +199,7 @@ pub(crate) struct Workbench {
     assets: PathBuf,
     profiles: PathBuf,
     settings: PathBuf,
+    pub(crate) zotero: crate::zotero::ZoteroManager,
 }
 
 impl Workbench {
@@ -238,7 +241,45 @@ impl Workbench {
             assets: assets.to_owned(),
             profiles: profile_path,
             settings,
+            zotero: crate::zotero::ZoteroManager::new(data),
         }))
+    }
+
+    pub(crate) fn zotero_storage_dir(&self) -> Option<String> {
+        self.lock().options.zotero_storage_dir.clone()
+    }
+
+    pub(crate) fn current_options(&self) -> Options {
+        self.lock().options.clone()
+    }
+
+    pub(crate) fn current_service_and_options(&self) -> (Service, Options) {
+        let store = self.lock();
+        (store.service.clone(), store.options.clone())
+    }
+
+    pub(crate) async fn import_local_file(
+        &self,
+        src: &Path,
+        file_name: &str,
+    ) -> Result<Value, ApiError> {
+        ensure_idle(&self.lock())?;
+        let name = cleaned_name(file_name);
+        let directory = tempfile::tempdir_in(self.scratch.path()).map_err(|_| ApiError::disk())?;
+        let original = directory.path().join("original.pdf");
+        tokio::fs::copy(src, &original)
+            .await
+            .map_err(|_| ApiError::disk())?;
+        validate_pdf(original.clone()).await?;
+        let mut store = self.lock();
+        ensure_idle(&store)?;
+        Ok(add_document(
+            &mut store,
+            name,
+            Source::File,
+            original,
+            directory,
+        ))
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {
@@ -248,6 +289,7 @@ impl Workbench {
     }
 
     pub(crate) fn shutdown(&self) {
+        self.zotero.shutdown();
         let store = self.lock();
         if let Some(job) = &store.job {
             job.flag.store(true, Ordering::Relaxed);
@@ -259,19 +301,19 @@ impl Workbench {
 }
 
 #[derive(Debug)]
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(StatusCode, String);
 
 impl ApiError {
-    fn bad(message: impl Into<String>) -> Self {
+    pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, message.into())
     }
     fn busy() -> Self {
         Self(StatusCode::CONFLICT, "Wait for the current task to finish.".into())
     }
-    fn missing() -> Self {
+    pub(crate) fn missing() -> Self {
         Self(StatusCode::NOT_FOUND, "Could not find this file.".into())
     }
-    fn disk() -> Self {
+    pub(crate) fn disk() -> Self {
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not read or write a local file.".into(),
@@ -301,6 +343,35 @@ pub(crate) fn router(state: Arc<Workbench>, web: PathBuf, host: String) -> Route
         .route("/api/settings", post(save_settings))
         .route("/api/files/{id}/{kind}", get(pdf_file))
         .route("/api/archives/{kind}", get(archive_file))
+        .route("/api/zotero/library", get(crate::zotero::library_list))
+        .route("/api/zotero/pending", get(crate::zotero::pending_open))
+        .route("/api/zotero/open", post(crate::zotero::open_from_bridge))
+        .route(
+            "/api/zotero/doc/{key}",
+            get(crate::zotero::get_doc)
+                .post(crate::zotero::save_extracted)
+                .delete(crate::zotero::delete_doc),
+        )
+        .route("/api/zotero/pdf/{key}", get(crate::zotero::serve_pdf))
+        .route("/api/zotero/translate/{key}", post(crate::zotero::start_translate))
+        .route("/api/zotero/cancel/{key}", post(crate::zotero::cancel_translate))
+        .route("/api/zotero/reveal", post(crate::zotero::reveal_folder))
+        .route("/api/zotero/export/{key}", post(crate::zotero::export_markdown))
+        .route(
+            "/api/zotero/annotations/{key}",
+            post(crate::zotero::upsert_annotation),
+        )
+        .route(
+            "/api/zotero/annotations/{key}/{ann_id}",
+            delete(crate::zotero::delete_annotation),
+        )
+        .route(
+            "/api/zotero/import-to-workspace/{key}",
+            post(crate::zotero::send_to_workspace),
+        )
+        .route("/api/zotero/plugin-status", get(crate::zotero::plugin_status))
+        .route("/api/zotero/plugin-install", post(crate::zotero::plugin_install))
+        .route("/api/zotero/plugin-uninstall", post(crate::zotero::plugin_uninstall))
         .with_state(state)
         .fallback_service(ServeDir::new(web).append_index_html_on_directories(true))
         .layer(middleware::from_fn(move |request, next| {
@@ -694,9 +765,9 @@ fn run_job(
                     }
                 }
             },
-            |texts, terms| {
+            |items, terms| {
                 handle
-                    .block_on(translator.batch(texts, terms, options, flag))
+                    .block_on(translator.batch_with_context(items, terms, options, flag))
                     .map(|values| {
                         values
                             .into_iter()
@@ -837,8 +908,20 @@ async fn delete_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn test_profile(Json(profile): Json<ProfileRequest>) -> Result<Json<Value>, ApiError> {
-    let message = network::test_provider(&profile.url, &profile.model, &profile.key)
+async fn test_profile(
+    State(app): State<Arc<Workbench>>,
+    Json(profile): Json<ProfileRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let effective_key = if profile.key.trim().is_empty() {
+        let store = app.lock();
+        match &store.service {
+            Service::Custom { key, .. } if !key.is_empty() => key.clone(),
+            _ => profile.key.clone(),
+        }
+    } else {
+        profile.key.clone()
+    };
+    let message = network::test_provider(&profile.url, &profile.model, &effective_key)
         .await
         .map_err(ApiError::bad)?;
     Ok(Json(json!({"message":message})))
@@ -860,6 +943,14 @@ async fn select_service(
                 profile.model = saved.model;
             }
         }
+        if profile.key.trim().is_empty() {
+            let store = app.lock();
+            if let Service::Custom { key, .. } = &store.service {
+                if !key.is_empty() {
+                    profile.key = key.clone();
+                }
+            }
+        }
         let name = if profile.name.trim().is_empty() {
             "OpenAI-compatible"
         } else {
@@ -879,7 +970,22 @@ async fn select_service(
     ensure_idle(&store)?;
     let description = service.describe();
     store.service = service;
+    persist_preferences(&app.settings, &store.options, &store.service)?;
     Ok(Json(description))
+}
+
+fn persist_preferences(path: &Path, options: &Options, service: &Service) -> Result<(), ApiError> {
+    let saved = Preferences {
+        options: options.clone(),
+        service: service.clone(),
+    };
+    let parent = path.parent().ok_or_else(ApiError::disk)?;
+    fs::create_dir_all(parent).map_err(|_| ApiError::disk())?;
+    let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(|_| ApiError::disk())?;
+    serde_json::to_writer_pretty(&mut pending, &saved).map_err(|_| ApiError::disk())?;
+    pending.as_file().sync_all().map_err(|_| ApiError::disk())?;
+    pending.persist(path).map_err(|_| ApiError::disk())?;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -975,17 +1081,7 @@ async fn save_settings(
     let options = options.validate()?;
     let mut store = app.lock();
     ensure_idle(&store)?;
-    let saved = Preferences {
-        options: options.clone(),
-        service: store.service.clone(),
-    };
-    let parent = app.settings.parent().ok_or_else(ApiError::disk)?;
-    let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(|_| ApiError::disk())?;
-    serde_json::to_writer_pretty(&mut pending, &saved).map_err(|_| ApiError::disk())?;
-    pending.as_file().sync_all().map_err(|_| ApiError::disk())?;
-    pending
-        .persist(&app.settings)
-        .map_err(|_| ApiError::disk())?;
+    persist_preferences(&app.settings, &options, &store.service)?;
     store.options = options;
     Ok(Json(json!({"message":"Settings saved."})))
 }

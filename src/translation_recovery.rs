@@ -208,9 +208,123 @@ pub(super) fn looks_incomplete(source: &str, reply: &str, after_split: bool) -> 
     ratio < if dangling { 0.59 } else { 0.47 }
 }
 
+/// Strip Zotero `[[中文|English]]` term markup (keeping only the translated term)
+/// and `<sN>` / `</sN>` alignment tags so length comparisons reflect actual prose.
+fn strip_annotations_and_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.starts_with("[[") {
+            if let Some(end) = rest[2..].find("]]") {
+                let inner = &rest[2..2 + end];
+                if let Some(sep) = inner.find('|').or_else(|| inner.find('｜')) {
+                    out.push_str(inner[..sep].trim());
+                } else if !inner.starts_with("BD_") {
+                    out.push_str(inner);
+                }
+                rest = &rest[2 + end + 2..];
+                continue;
+            }
+        }
+        if rest.starts_with("<s") || rest.starts_with("</s") {
+            if let Some(gt) = rest.find('>') {
+                let tag = &rest[..=gt];
+                let inner = tag
+                    .trim_start_matches("</s")
+                    .trim_start_matches("<s")
+                    .trim_end_matches('>');
+                if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
+                    rest = &rest[gt + 1..];
+                    continue;
+                }
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// Conservative detector for instruction hijacking (answering/chatting instead of translating)
+/// or extreme runaway hallucinated expansion.
+pub(super) fn looks_unfaithful(source: &str, reply: &str) -> bool {
+    let clean_reply = strip_annotations_and_tags(reply);
+    let trimmed = clean_reply.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let lower_reply = trimmed.to_ascii_lowercase();
+    let lower_source = source.to_ascii_lowercase();
+
+    // 1. Conversational AI preambles / refusals that never belong in a faithful translation.
+    let chat_prefixes = [
+        "好的，以下是",
+        "以下是翻译",
+        "以下是译文",
+        "以下是该段",
+        "译文如下：",
+        "翻译如下：",
+        "当然，以下是",
+        "sure, here",
+        "here is the translation",
+        "certainly, here",
+        "as an ai",
+    ];
+    if chat_prefixes
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix) || lower_reply.starts_with(prefix))
+    {
+        return true;
+    }
+
+    // 2. Unprompted meta-notes / fabricated summaries appended by an off-track model.
+    if (trimmed.contains("\n请注意：") || trimmed.contains("\n\n请注意："))
+        && !lower_source.contains("note")
+    {
+        return true;
+    }
+    if (trimmed.contains("\n综上所述") || trimmed.contains("\n\n综上所述"))
+        && !lower_source.contains("summary")
+        && !lower_source.contains("conclusion")
+        && !lower_source.contains("summarize")
+        && !lower_source.contains("sum up")
+    {
+        return true;
+    }
+
+    // 3. Extreme runaway expansion (e.g. turning a formula or sentence fragment into an essay).
+    let clean_source = strip_annotations_and_tags(source);
+    let src_shape = shape(&clean_source);
+    if src_shape.value < 40 {
+        return false;
+    }
+    let rep_shape = shape(&clean_reply);
+    let ratio = rep_shape.value as f64 / src_shape.value as f64;
+    if ratio > 4.5 {
+        return true;
+    }
+    let src_lines = clean_source.lines().filter(|l| !l.trim().is_empty()).count();
+    let rep_lines = clean_reply.lines().filter(|l| !l.trim().is_empty()).count();
+    ratio > 3.2 && rep_lines >= src_lines + 3
+}
+
+/// Verify that every protected `[[BD_F_N]]`, `[[BD_L_N]]`, `[[BD_R_N]]` marker
+/// present in `source` is preserved in `reply`.
+pub(super) fn missing_protected_markers(source: &str, reply: &str) -> bool {
+    for range in markers(source) {
+        let token = &source[range];
+        if !reply.contains(token) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{looks_incomplete, split};
+    use super::{looks_incomplete, looks_unfaithful, missing_protected_markers, split};
 
     #[test]
     fn splits_on_nearby_sentence_and_preserves_separator() {
@@ -291,6 +405,30 @@ mod tests {
             source,
             "Measurements were recorded and",
             true
+        ));
+    }
+
+    #[test]
+    fn detects_instruction_hijacking_and_runaway_hallucinations() {
+        let formula_source = "The direct stimulus is { max(0.55,1 - d_i(t)/12), threat visible, z_i(t) = (3) 0, otherwise,";
+        let hallucinated = "直接的刺激因素为：\n`{ max(0.55, 1 - d_i(t)/12), }`\n其中：\n- `d_i(t)` 表示某种威胁程度。\n- `1 - d_i(t)/12` 表示影响强度。\n\n综上所述，系统的反应强度取决于多个因素的综合影响。";
+        assert!(looks_unfaithful(formula_source, hallucinated));
+
+        let normal_source = "The simulator updates fear through the neighborhood stimulus in Eq. (4).";
+        let normal_zh = "模拟器通过公式 (4) 中的[[邻域刺激|neighborhood stimulus]]更新恐惧状态。";
+        assert!(!looks_unfaithful(normal_source, normal_zh));
+
+        assert!(looks_unfaithful(
+            "Keywords and text body.",
+            "好的，以下是您需要的翻译：关键词和正文。"
+        ));
+        assert!(missing_protected_markers(
+            "where [[BD_F_1]] is the radius.",
+            "其中半径为 R。"
+        ));
+        assert!(!missing_protected_markers(
+            "where [[BD_F_1]] is the radius.",
+            "其中 [[BD_F_1]] 是半径。"
         ));
     }
 }

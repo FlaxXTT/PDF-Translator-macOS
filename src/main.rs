@@ -2,12 +2,14 @@ mod archives;
 mod desktop;
 mod font_subset;
 mod layout_engine;
+mod math_unicode;
 mod network;
 mod pdf_engine;
 mod profiles;
 mod runtime;
 mod translate;
 mod workbench;
+mod zotero;
 
 use std::error::Error;
 use std::io;
