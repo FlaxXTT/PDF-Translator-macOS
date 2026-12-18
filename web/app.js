@@ -48,22 +48,6 @@ const languageOptions = [
 const standardService = "SiliconFlowFree";
 const standardLabel = "SiliconFlow Free（免 Key）";
 const servicePresets = new Map([
-  // 免 API Key · 直接使用（免费）
-  ["pollinations-openai", {
-    group: "keyless",
-    noKey: true,
-    name: "Pollinations · OpenAI（免 Key）",
-    url: "https://text.pollinations.ai/v1",
-    model: "openai",
-  }],
-  ["pollinations-deepseek", {
-    group: "keyless",
-    noKey: true,
-    name: "Pollinations · DeepSeek（免 Key）",
-    url: "https://text.pollinations.ai/v1",
-    model: "deepseek",
-  }],
-
   // 长期免费 · 需填 API Key
   ["glm45-flash", {
     group: "free",

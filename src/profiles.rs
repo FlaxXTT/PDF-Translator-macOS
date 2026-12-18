@@ -40,17 +40,15 @@ pub(crate) fn validate_endpoint(url: &str, model: &str) -> Result<(String, Strin
 pub(crate) fn validate_api_key(base_url: &str, key: &str) -> Result<String, String> {
     let key = key.trim();
     if key.is_empty() {
-        let keyless_allowed = http_url(base_url).is_some_and(|url| {
+        let loopback = http_url(base_url).is_some_and(|url| {
             let host = url.host_str().unwrap_or_default();
-            matches!(
-                host,
-                "localhost" | "localhost." | "text.pollinations.ai" | "gen.pollinations.ai"
-            ) || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+            matches!(host, "localhost" | "localhost.")
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
         });
-        if !keyless_allowed {
+        if !loopback {
             return Err("Enter an API key.".into());
         }
     } else if !key.is_ascii()
