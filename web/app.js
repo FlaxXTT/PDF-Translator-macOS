@@ -46,7 +46,8 @@ const languageOptions = [
   ["tr", "Türkçe"], ["uk", "Українська"], ["vi", "Tiếng Việt"]
 ];
 const standardService = "SiliconFlowFree";
-const standardLabel = "SiliconFlow Free（免 Key）";
+const defaultPreset = "glm45-flash";
+const unconfiguredLabel = "请先配置 API Key";
 const servicePresets = new Map([
   // 长期免费 · 需填 API Key
   ["glm45-flash", {
@@ -141,13 +142,11 @@ const servicePresets = new Map([
   }],
 ]);
 {
-  const keylessGroup = byId("settings-keyless-presets");
   const freeGroup = byId("settings-free-presets");
   const paidGroup = byId("settings-paid-presets");
   for (const [id, preset] of servicePresets) {
     const opt = new Option(preset.name, id);
-    if (preset.group === "keyless") keylessGroup.appendChild(opt);
-    else if (preset.group === "free") freeGroup.appendChild(opt);
+    if (preset.group === "free") freeGroup.appendChild(opt);
     else paidGroup.appendChild(opt);
   }
 }
@@ -199,7 +198,7 @@ let appliedSequence = 0;
 let refreshTimer;
 let priorPreviewId;
 let activeProfile;
-let selectedProvider = standardService;
+let selectedProvider = defaultPreset;
 
 function localUrl(value) {
   if (typeof value !== "string" || !value) return "";
@@ -462,11 +461,19 @@ function renderWorkspace() {
 function activeProvider() {
   const service = snapshot.service || {};
   const name = snapshot.active_service || service.name || standardService;
-  if (name === standardService) return standardService;
+  if (name === standardService) return defaultPreset;
   for (const [id, preset] of servicePresets) {
     if ((preset.name === name || preset.legacyName === name) && preset.url === service.base_url && preset.model === service.model) return id;
   }
   return "custom";
+}
+
+function activeServiceDisplayLabel() {
+  const service = snapshot.service || {};
+  const name = snapshot.active_service || service.name || standardService;
+  if (name === standardService) return unconfiguredLabel;
+  const active = activeProvider();
+  return servicePresets.get(active)?.name ?? name;
 }
 
 function getServiceConnectedMap() {
@@ -492,10 +499,9 @@ function syncServiceDot() {
   if (!pill) return;
   const service = snapshot.service || {};
   const name = snapshot.active_service || service.name || standardService;
-  const active = activeProvider();
-  const activeLabel = active === standardService ? standardLabel : servicePresets.get(active)?.name ?? name;
+  const activeLabel = activeServiceDisplayLabel();
   const map = getServiceConnectedMap();
-  const connected = map[name] === true;
+  const connected = name !== standardService && map[name] === true;
   pill.toggleAttribute("data-connected", connected);
   pill.title = `${activeLabel} · ${connected ? "已接通" : "未接通（点击设置并测试连接）"}`;
 }
@@ -507,29 +513,28 @@ window.__setServiceConnected = (ok) => {
 
 function renderService() {
   const service = snapshot.service || {};
-  const name = snapshot.active_service || service.name || standardService;
   const active = activeProvider();
-  const activeLabel = active === standardService ? standardLabel : servicePresets.get(active)?.name ?? name;
+  const activeLabel = activeServiceDisplayLabel();
   setText(byId("workspace-active-service"), activeLabel);
   setText(byId("settings-active-service"), activeLabel);
   syncServiceDot();
+  if (!servicePresets.has(selectedProvider) && selectedProvider !== "custom") {
+    selectedProvider = defaultPreset;
+  }
   settingsProvider.value = selectedProvider;
   settingsProvider.disabled = profilePending;
 
   const preset = servicePresets.get(selectedProvider);
   const usePreset = Boolean(preset);
-  setText(profileHeading, preset?.name ?? "Custom service");
+  setText(profileHeading, preset?.name ?? "自定义服务");
   for (const section of customProfileSections) section.hidden = usePreset;
   profileName.disabled = profileModel.disabled = profileUrl.disabled = usePreset;
-  const hasSavedKey = Boolean(service.has_key && active === selectedProvider);
-  const keylessPreset = Boolean(preset?.noKey);
-  profileKey.required = usePreset && !keylessPreset && !hasSavedKey;
+  const hasSavedKey = Boolean(service.has_key && snapshot.active_service !== standardService && active === selectedProvider);
+  profileKey.required = usePreset && !hasSavedKey;
   profileKey.disabled = profilePending;
-  profileKey.placeholder = keylessPreset
-    ? "免 API Key，留空直接点击「应用」即可使用"
-    : hasSavedKey
-      ? "已保存 API Key（留空即沿用，无需重填）"
-      : usePreset ? "请输入 API Key" : "本地服务可留空";
+  profileKey.placeholder = hasSavedKey
+    ? "已保存 API Key（留空即沿用，无需重填）"
+    : usePreset ? "请输入 API Key" : "本地服务可留空";
 
   const profiles = snapshot.profiles || {};
   if (!(activeProfile && Object.hasOwn(profiles, activeProfile))) activeProfile = "";
@@ -939,26 +944,12 @@ byId("profile-form").addEventListener("submit", (event) => {
   });
 });
 settingsProvider.addEventListener("change", () => {
-  const previousProvider = selectedProvider;
   selectedProvider = settingsProvider.value;
   profileKey.value = "";
   setSecretVisibility(false);
   status(profileStatus, "");
-  if (selectedProvider !== standardService) {
-    renderService();
-    (servicePresets.has(selectedProvider) ? profileKey : profileName).focus();
-    return;
-  }
-  manageProfile("正在应用…", async () => {
-    try {
-      await api("/api/service", { method: "POST", json: { name: standardService } });
-    } catch (error) {
-      selectedProvider = previousProvider;
-      throw error;
-    }
-    await refresh();
-    return "已切换为 SiliconFlow Free 并保存";
-  }, settingsStatus);
+  renderService();
+  (servicePresets.has(selectedProvider) ? profileKey : profileName).focus();
 });
 
 for (const control of document.querySelectorAll("[data-setting]")) {
